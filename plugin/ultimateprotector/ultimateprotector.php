@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: UltimateProtector
+ * Plugin Name: AuraGuardian
  * Description: AuraGuardian cloud security agent for WordPress.
  * Version: 1.0.1
  * Author: UltimateProtector
@@ -70,8 +70,8 @@ function up_admin_menu(): void
 {
     // Top-level menu so it isn't hidden under Settings.
     add_menu_page(
-        'UltimateProtector',
-        'UltimateProtector',
+        'AuraGuardian',
+        'AuraGuardian',
         'manage_options',
         'ultimateprotector',
         'up_render_settings_page',
@@ -148,7 +148,7 @@ function up_render_settings_page(): void
 
     ?>
     <div class="wrap">
-        <h1>UltimateProtector</h1>
+        <h1>AuraGuardian</h1>
 
         <style>
             .up-card{background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin:16px 0;}
