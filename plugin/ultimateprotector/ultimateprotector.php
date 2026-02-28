@@ -14,6 +14,9 @@ define('UP_WP_PLUGIN_VERSION', '1.0.1');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
+// Private auto-updates (platform-hosted).
+define('UP_UPDATE_API_BASE', rtrim(UP_PLATFORM_API_URL, '/'));
+
 const UP_OPT_ENABLED = 'up_enabled';
 const UP_OPT_LICENSE_KEY = 'up_license_key';
 const UP_OPT_ONLY_PATHS = 'up_only_paths';
@@ -302,3 +305,111 @@ function up_boot_protection(): void
 }
 
 add_action('plugins_loaded', 'up_boot_protection', 0);
+
+// --- Private updates (no wordpress.org) ---
+
+function up_get_site_domain(): string
+{
+    $url = home_url();
+    $host = parse_url($url, PHP_URL_HOST);
+    if (! is_string($host) || $host === '') {
+        return '';
+    }
+    return preg_replace('/^www\./', '', strtolower($host)) ?: $host;
+}
+
+function up_call_update_api(string $path, array $payload): ?array
+{
+    $url = UP_UPDATE_API_BASE . $path;
+    $args = [
+        'timeout' => 15,
+        'headers' => ['Content-Type' => 'application/json'],
+        'body' => wp_json_encode($payload),
+    ];
+
+    $res = wp_remote_post($url, $args);
+    if (is_wp_error($res)) {
+        return null;
+    }
+
+    $code = (int) wp_remote_retrieve_response_code($res);
+    $body = (string) wp_remote_retrieve_body($res);
+    if ($code < 200 || $code >= 300) {
+        return null;
+    }
+
+    $data = json_decode($body, true);
+    return is_array($data) ? $data : null;
+}
+
+function up_updates_check($transient)
+{
+    if (! is_object($transient) || empty($transient->checked) || ! is_array($transient->checked)) {
+        return $transient;
+    }
+
+    $pluginFile = plugin_basename(__FILE__);
+    $current = $transient->checked[$pluginFile] ?? null;
+    if (! is_string($current) || $current === '') {
+        return $transient;
+    }
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    if ($licenseKey === '') {
+        return $transient;
+    }
+
+    $payload = [
+        'license_key' => $licenseKey,
+        'domain' => up_get_site_domain(),
+        'current_version' => $current,
+    ];
+
+    $data = up_call_update_api('/wp/plugin/update-check', $payload);
+    if (! $data || empty($data['update_available']) || empty($data['package']) || empty($data['new_version'])) {
+        return $transient;
+    }
+
+    $item = (object) [
+        'slug' => 'ultimateprotector',
+        'plugin' => $pluginFile,
+        'new_version' => (string) $data['new_version'],
+        'url' => (string) ($data['url'] ?? ''),
+        'package' => (string) $data['package'],
+    ];
+
+    $transient->response[$pluginFile] = $item;
+    return $transient;
+}
+
+add_filter('pre_set_site_transient_update_plugins', 'up_updates_check');
+
+function up_plugins_api($result, $action, $args)
+{
+    if ($action !== 'plugin_information') {
+        return $result;
+    }
+    if (! isset($args->slug) || $args->slug !== 'ultimateprotector') {
+        return $result;
+    }
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    if ($licenseKey === '') {
+        return $result;
+    }
+
+    $payload = [
+        'license_key' => $licenseKey,
+        'domain' => up_get_site_domain(),
+        'current_version' => UP_WP_PLUGIN_VERSION,
+    ];
+    $data = up_call_update_api('/wp/plugin/info', $payload);
+    if (! $data) {
+        return $result;
+    }
+
+    // WordPress expects an object.
+    return (object) $data;
+}
+
+add_filter('plugins_api', 'up_plugins_api', 10, 3);
