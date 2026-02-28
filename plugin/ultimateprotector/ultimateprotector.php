@@ -94,10 +94,13 @@ add_action('admin_menu', 'up_admin_menu');
 
 function up_admin_menu_icon(): string
 {
-    // Prefer a real file URL (more reliable than base64 data URLs in some WP setups).
     $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
     if (is_readable($iconPath)) {
-        return plugins_url('assets/auraguard-wp.svg', __FILE__);
+        $svg = file_get_contents($iconPath);
+        if (is_string($svg) && $svg !== '') {
+            // Data URL avoids any server MIME-type / SVG upload restrictions.
+            return 'data:image/svg+xml;base64,' . base64_encode($svg);
+        }
     }
 
     return 'dashicons-shield';
