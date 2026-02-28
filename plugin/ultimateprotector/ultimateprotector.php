@@ -68,9 +68,22 @@ register_activation_hook(__FILE__, 'up_activate');
 
 function up_admin_menu(): void
 {
-    add_options_page(
+    // Top-level menu so it isn't hidden under Settings.
+    $hook = add_menu_page(
         'UltimateProtector',
         'UltimateProtector',
+        'manage_options',
+        'ultimateprotector',
+        'up_render_settings_page',
+        up_admin_menu_icon(),
+        56
+    );
+
+    // Ensure there is always a visible “Settings” submenu too.
+    add_submenu_page(
+        'ultimateprotector',
+        'Settings',
+        'Settings',
         'manage_options',
         'ultimateprotector',
         'up_render_settings_page'
@@ -78,6 +91,28 @@ function up_admin_menu(): void
 }
 
 add_action('admin_menu', 'up_admin_menu');
+
+function up_admin_menu_icon(): string
+{
+    $iconPath = plugin_dir_path(__FILE__). 'assets/auraguard-wp.svg';
+    if (is_readable($iconPath)) {
+        $svg = file_get_contents($iconPath);
+        if (is_string($svg) && $svg !== '') {
+            return 'data:image/svg+xml;base64,' . base64_encode($svg);
+        }
+    }
+
+    return 'dashicons-shield';
+}
+
+function up_plugin_action_links(array $links): array
+{
+    $settingsUrl = admin_url('admin.php?page=ultimateprotector');
+    array_unshift($links, '<a href="' . esc_url($settingsUrl) . '">' . esc_html__('Settings') . '</a>');
+    return $links;
+}
+
+add_filter('plugin_action_links_' . plugin_basename(__FILE__), 'up_plugin_action_links');
 
 function up_register_settings(): void
 {
@@ -102,10 +137,46 @@ function up_render_settings_page(): void
     $onlyPaths = (string) get_option(UP_OPT_ONLY_PATHS, '');
     $exceptPaths = (string) get_option(UP_OPT_EXCEPT_PATHS, implode("\n", up_default_except_paths()));
 
+    $apiUrl = rtrim((string) UP_PLATFORM_API_URL, '/');
+    $dashboardUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+
+    $statusLabel = $enabled === 1 ? 'Enabled' : 'Disabled';
+    $statusClass = $enabled === 1 ? 'up-status-enabled' : 'up-status-disabled';
+
     ?>
     <div class="wrap">
         <h1>UltimateProtector</h1>
-        <p>Platform API: <code><?php echo esc_html(UP_PLATFORM_API_URL); ?></code></p>
+
+        <style>
+            .up-card{background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin:16px 0;}
+            .up-grid{display:grid;grid-template-columns:1fr;gap:12px;}
+            @media (min-width: 900px){.up-grid{grid-template-columns:1fr 1fr;}}
+            .up-status{display:inline-flex;align-items:center;gap:8px;font-weight:600;}
+            .up-dot{width:10px;height:10px;border-radius:99px;display:inline-block;}
+            .up-status-enabled .up-dot{background:#00a32a;}
+            .up-status-disabled .up-dot{background:#d63638;}
+            .up-links a{margin-right:12px;}
+        </style>
+
+        <div class="up-card">
+            <div class="up-grid">
+                <div>
+                    <p class="up-status <?php echo esc_attr($statusClass); ?>">
+                        <span class="up-dot" aria-hidden="true"></span>
+                        Status: <?php echo esc_html($statusLabel); ?>
+                    </p>
+                    <p class="description">Version: <code><?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></code></p>
+                </div>
+                <div class="up-links">
+                    <strong>Quick links</strong><br>
+                    <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank" rel="noopener noreferrer">Open platform</a>
+                    <a href="https://github.com/auraguard-co/AuraProtector" target="_blank" rel="noopener noreferrer">Documentation</a>
+                    <a href="https://github.com/auraguard-co/AuraProtector/issues" target="_blank" rel="noopener noreferrer">Report issue</a>
+                </div>
+            </div>
+
+            <p>Platform API: <code><?php echo esc_html($apiUrl); ?></code></p>
+        </div>
 
         <form method="post" action="options.php">
             <?php settings_fields('ultimateprotector'); ?>
@@ -114,6 +185,7 @@ function up_render_settings_page(): void
                 <tr>
                     <th scope="row">Enabled</th>
                     <td>
+                        <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="0" />
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="1" <?php checked(1, $enabled); ?> />
                             Protect frontend requests
@@ -132,6 +204,7 @@ function up_render_settings_page(): void
                 <tr>
                     <th scope="row">Protect wp-login.php</th>
                     <td>
+                        <input type="hidden" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="0" />
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="1" <?php checked(1, $protectLogin); ?> />
                             Enable protection on the login page (higher lockout risk)
