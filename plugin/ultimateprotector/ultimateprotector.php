@@ -2,7 +2,7 @@
 /**
  * Plugin Name: UltimateProtector
  * Description: AuraGuardian cloud security agent for WordPress.
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: UltimateProtector
  */
 
@@ -10,7 +10,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.0.0');
+define('UP_WP_PLUGIN_VERSION', '1.0.1');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
@@ -69,7 +69,7 @@ register_activation_hook(__FILE__, 'up_activate');
 function up_admin_menu(): void
 {
     // Top-level menu so it isn't hidden under Settings.
-    $hook = add_menu_page(
+    add_menu_page(
         'UltimateProtector',
         'UltimateProtector',
         'manage_options',
@@ -94,12 +94,10 @@ add_action('admin_menu', 'up_admin_menu');
 
 function up_admin_menu_icon(): string
 {
-    $iconPath = plugin_dir_path(__FILE__). 'assets/auraguard-wp.svg';
+    // Prefer a real file URL (more reliable than base64 data URLs in some WP setups).
+    $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
     if (is_readable($iconPath)) {
-        $svg = file_get_contents($iconPath);
-        if (is_string($svg) && $svg !== '') {
-            return 'data:image/svg+xml;base64,' . base64_encode($svg);
-        }
+        return plugins_url('assets/auraguard-wp.svg', __FILE__);
     }
 
     return 'dashicons-shield';
@@ -139,6 +137,8 @@ function up_render_settings_page(): void
 
     $apiUrl = rtrim((string) UP_PLATFORM_API_URL, '/');
     $dashboardUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+    $docsUrl = rtrim($dashboardUrl, '/').'/docs/wordpress';
+    $supportUrl = rtrim($dashboardUrl, '/').'/contact';
 
     $statusLabel = $enabled === 1 ? 'Enabled' : 'Disabled';
     $statusClass = $enabled === 1 ? 'up-status-enabled' : 'up-status-disabled';
@@ -167,11 +167,12 @@ function up_render_settings_page(): void
                     </p>
                     <p class="description">Version: <code><?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></code></p>
                 </div>
+
                 <div class="up-links">
                     <strong>Quick links</strong><br>
                     <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank" rel="noopener noreferrer">Open platform</a>
-                    <a href="https://github.com/auraguard-co/AuraProtector" target="_blank" rel="noopener noreferrer">Documentation</a>
-                    <a href="https://github.com/auraguard-co/AuraProtector/issues" target="_blank" rel="noopener noreferrer">Report issue</a>
+                    <a href="<?php echo esc_url($docsUrl); ?>" target="_blank" rel="noopener noreferrer">Documentation</a>
+                    <a href="<?php echo esc_url($supportUrl); ?>" target="_blank" rel="noopener noreferrer">Support</a>
                 </div>
             </div>
 
