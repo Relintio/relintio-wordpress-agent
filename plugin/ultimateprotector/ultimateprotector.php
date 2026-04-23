@@ -3,7 +3,7 @@
  * Plugin Name: AuraGuardian
  * Description: AuraGuardian cloud security agent for WordPress.
  * Version: 1.0.1
- * Author: UltimateProtector
+ * Author: AuraGuardian
  */
 
 if (! defined('ABSPATH')) {
@@ -144,100 +144,278 @@ function up_render_settings_page(): void
     $apiUrl = rtrim((string) UP_PLATFORM_API_URL, '/');
     $dashboardUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
     $docsUrl = rtrim($dashboardUrl, '/').'/docs/wordpress';
+    $shopifyDocsUrl = rtrim($dashboardUrl, '/').'/docs/shopify';
     $supportUrl = rtrim($dashboardUrl, '/').'/contact';
 
-    $statusLabel = $enabled === 1 ? 'Enabled' : 'Disabled';
-    $statusClass = $enabled === 1 ? 'up-status-enabled' : 'up-status-disabled';
+    $statusLabel = $enabled === 1 ? 'Active' : 'Disabled';
+    $statusColor = $enabled === 1 ? '#00a32a' : '#d63638';
+    $keyMasked = $licenseKey !== '' ? substr($licenseKey, 0, 8) . '••••••••' : '—';
 
     ?>
-    <div class="wrap">
-        <h1>AuraGuardian</h1>
+    <div class="wrap" id="up-admin">
 
         <style>
-            .up-card{background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin:16px 0;}
-            .up-grid{display:grid;grid-template-columns:1fr;gap:12px;}
-            @media (min-width: 900px){.up-grid{grid-template-columns:1fr 1fr;}}
-            .up-status{display:inline-flex;align-items:center;gap:8px;font-weight:600;}
-            .up-dot{width:10px;height:10px;border-radius:99px;display:inline-block;}
-            .up-status-enabled .up-dot{background:#00a32a;}
-            .up-status-disabled .up-dot{background:#d63638;}
-            .up-links a{margin-right:12px;}
+            #up-admin { max-width: 860px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+            .up-header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
+            .up-header img { height: 32px; width: auto; }
+            .up-header h1 { font-size: 22px; font-weight: 700; margin: 0; }
+            .up-header .up-ver { color: #999; font-size: 12px; font-weight: 400; margin-left: 6px; }
+
+            /* Tabs */
+            .up-tabs { display: flex; gap: 0; border-bottom: 2px solid #e0e0e0; margin-bottom: 0; }
+            .up-tab { padding: 12px 20px; font-size: 13px; font-weight: 600; color: #666; cursor: pointer; border: none; background: none; border-bottom: 2px solid transparent; margin-bottom: -2px; transition: all 0.2s; }
+            .up-tab:hover { color: #333; }
+            .up-tab.active { color: #1d2327; border-bottom-color: #6c3baa; }
+
+            /* Panels */
+            .up-panel { display: none; padding: 24px 0; }
+            .up-panel.active { display: block; }
+
+            /* Cards */
+            .up-card { background: #fff; border: 1px solid #e0e0e0; border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+            .up-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 700; color: #1d2327; }
+
+            /* Status grid */
+            .up-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+            .up-stat { background: #f9f9f9; border-radius: 8px; padding: 16px; }
+            .up-stat-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #999; margin-bottom: 6px; }
+            .up-stat-value { font-size: 18px; font-weight: 700; color: #1d2327; }
+            .up-stat-value code { font-size: 13px; font-weight: 600; background: #f0f0f0; padding: 2px 8px; border-radius: 4px; }
+
+            /* Status badge */
+            .up-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+            .up-badge-dot { width: 8px; height: 8px; border-radius: 99px; }
+
+            /* Quick links */
+            .up-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+            .up-links a { display: inline-flex; align-items: center; gap: 4px; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid #ddd; color: #555; transition: all 0.2s; }
+            .up-links a:hover { border-color: #6c3baa; color: #6c3baa; }
+
+            /* Form elements */
+            .up-field { margin-bottom: 20px; }
+            .up-field label { display: block; font-size: 13px; font-weight: 600; color: #1d2327; margin-bottom: 6px; }
+            .up-field .description { font-size: 12px; color: #999; margin-top: 4px; }
+            .up-toggle { display: flex; align-items: center; gap: 10px; }
+            .up-toggle input[type="checkbox"] { width: 18px; height: 18px; }
+
+            /* Connection test */
+            .up-conn-btn { background: #6c3baa; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; transition: 0.2s; }
+            .up-conn-btn:hover { background: #5a2e96; }
+            .up-conn-result { margin-top: 8px; font-size: 12px; font-weight: 600; }
+
+            /* Help cards */
+            .up-help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+            @media (max-width: 600px) { .up-help-grid { grid-template-columns: 1fr; } }
+            .up-help-card { background: #f9f9f9; border-radius: 8px; padding: 20px; text-align: center; }
+            .up-help-card h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+            .up-help-card p { font-size: 12px; color: #888; margin: 0 0 12px; }
+            .up-help-card a { font-size: 12px; font-weight: 700; color: #6c3baa; text-decoration: none; }
         </style>
 
-        <div class="up-card">
-            <div class="up-grid">
-                <div>
-                    <p class="up-status <?php echo esc_attr($statusClass); ?>">
-                        <span class="up-dot" aria-hidden="true"></span>
-                        Status: <?php echo esc_html($statusLabel); ?>
-                    </p>
-                    <p class="description">Version: <code><?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></code></p>
-                </div>
+        <!-- Header -->
+        <div class="up-header">
+            <?php
+            $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
+            if (is_readable($iconPath)): ?>
+                <img src="<?php echo esc_url(plugins_url('assets/auraguard-wp.svg', __FILE__)); ?>" alt="AuraGuardian">
+            <?php endif; ?>
+            <h1>AuraGuardian <span class="up-ver">v<?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></span></h1>
+        </div>
 
-                <div class="up-links">
-                    <strong>Quick links</strong><br>
-                    <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank" rel="noopener noreferrer">Open platform</a>
-                    <a href="<?php echo esc_url($docsUrl); ?>" target="_blank" rel="noopener noreferrer">Documentation</a>
-                    <a href="<?php echo esc_url($supportUrl); ?>" target="_blank" rel="noopener noreferrer">Support</a>
+        <!-- Tabs -->
+        <div class="up-tabs" id="up-tabs">
+            <button class="up-tab active" data-panel="status">Status</button>
+            <button class="up-tab" data-panel="protection">Protection</button>
+            <button class="up-tab" data-panel="paths">Path Rules</button>
+            <button class="up-tab" data-panel="help">Help</button>
+        </div>
+
+        <!-- STATUS PANEL -->
+        <div class="up-panel active" id="up-panel-status">
+            <div class="up-card">
+                <div class="up-status-grid">
+                    <div class="up-stat">
+                        <div class="up-stat-label">Protection</div>
+                        <div class="up-stat-value">
+                            <span class="up-badge" style="background: <?php echo $enabled ? '#e6f4ea' : '#fce8e6'; ?>; color: <?php echo esc_attr($statusColor); ?>;">
+                                <span class="up-badge-dot" style="background: <?php echo esc_attr($statusColor); ?>;"></span>
+                                <?php echo esc_html($statusLabel); ?>
+                            </span>
+                        </div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Agent Version</div>
+                        <div class="up-stat-value"><code><?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></code></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">License Key</div>
+                        <div class="up-stat-value"><code><?php echo esc_html($keyMasked); ?></code></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Login Protection</div>
+                        <div class="up-stat-value"><?php echo $protectLogin ? '✓ On' : '✗ Off'; ?></div>
+                    </div>
                 </div>
             </div>
 
-            <p>Platform API: <code><?php echo esc_html($apiUrl); ?></code></p>
+            <div class="up-card">
+                <h3>Connection Test</h3>
+                <p class="description">Verify that your WordPress site can reach the AuraGuardian cloud.</p>
+                <button type="button" class="up-conn-btn" id="up-test-conn">Test Connection</button>
+                <div class="up-conn-result" id="up-conn-result"></div>
+            </div>
+
+            <div class="up-card">
+                <h3>Quick Links</h3>
+                <div class="up-links">
+                    <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">🖥 Platform Console</a>
+                    <a href="<?php echo esc_url($docsUrl); ?>" target="_blank">📖 WordPress Docs</a>
+                    <a href="<?php echo esc_url($supportUrl); ?>" target="_blank">💬 Support</a>
+                </div>
+            </div>
         </div>
 
-        <form method="post" action="options.php">
-            <?php settings_fields('ultimateprotector'); ?>
+        <!-- PROTECTION PANEL -->
+        <div class="up-panel" id="up-panel-protection">
+            <form method="post" action="options.php">
+                <?php settings_fields('ultimateprotector'); ?>
 
-            <table class="form-table" role="presentation">
-                <tr>
-                    <th scope="row">Enabled</th>
-                    <td>
-                        <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="0" />
-                        <label>
-                            <input type="checkbox" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="1" <?php checked(1, $enabled); ?> />
-                            Protect frontend requests
-                        </label>
-                    </td>
-                </tr>
+                <div class="up-card">
+                    <h3>Protection Settings</h3>
 
-                <tr>
-                    <th scope="row">API Key (license key)</th>
-                    <td>
-                        <input type="password" autocomplete="off" class="regular-text" name="<?php echo esc_attr(UP_OPT_LICENSE_KEY); ?>" value="<?php echo esc_attr($licenseKey); ?>" />
-                        <p class="description">Keep this server-side only. Do not paste into themes or client-side JS.</p>
-                    </td>
-                </tr>
+                    <div class="up-field">
+                        <div class="up-toggle">
+                            <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="0" />
+                            <input type="checkbox" id="up-enabled" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="1" <?php checked(1, $enabled); ?> />
+                            <label for="up-enabled" style="margin-bottom:0;">Enable AuraGuardian Protection</label>
+                        </div>
+                        <p class="description">When enabled, the agent intercepts frontend requests and verifies them against the cloud.</p>
+                    </div>
 
-                <tr>
-                    <th scope="row">Protect wp-login.php</th>
-                    <td>
-                        <input type="hidden" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="0" />
-                        <label>
-                            <input type="checkbox" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="1" <?php checked(1, $protectLogin); ?> />
-                            Enable protection on the login page (higher lockout risk)
-                        </label>
-                    </td>
-                </tr>
+                    <div class="up-field">
+                        <label for="up-license">API Key (License Key)</label>
+                        <input type="password" autocomplete="off" class="regular-text" id="up-license" name="<?php echo esc_attr(UP_OPT_LICENSE_KEY); ?>" value="<?php echo esc_attr($licenseKey); ?>" />
+                        <p class="description">Your license key from the AuraGuardian dashboard. Keep this server-side only.</p>
+                    </div>
 
-                <tr>
-                    <th scope="row">Only protect these paths (optional)</th>
-                    <td>
-                        <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_ONLY_PATHS); ?>" placeholder="/checkout\n/account/*\n"><?php echo esc_textarea($onlyPaths); ?></textarea>
-                        <p class="description">One per line. Supports prefix patterns ending with <code>*</code> (example: <code>/account/*</code>).</p>
-                    </td>
-                </tr>
+                    <div class="up-field">
+                        <div class="up-toggle">
+                            <input type="hidden" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="0" />
+                            <input type="checkbox" id="up-login" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="1" <?php checked(1, $protectLogin); ?> />
+                            <label for="up-login" style="margin-bottom:0;">Protect wp-login.php</label>
+                        </div>
+                        <p class="description">⚠ Higher lockout risk. Enable only if you're experiencing brute-force attacks on your login page.</p>
+                    </div>
+                </div>
 
-                <tr>
-                    <th scope="row">Except these paths (recommended)</th>
-                    <td>
-                        <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_EXCEPT_PATHS); ?>"><?php echo esc_textarea($exceptPaths); ?></textarea>
-                        <p class="description">Default excludes admin, REST and cron to reduce break risk.</p>
-                    </td>
-                </tr>
-            </table>
+                <?php submit_button('Save Changes'); ?>
+            </form>
+        </div>
 
-            <?php submit_button('Save Changes'); ?>
-        </form>
+        <!-- PATHS PANEL -->
+        <div class="up-panel" id="up-panel-paths">
+            <form method="post" action="options.php">
+                <?php settings_fields('ultimateprotector'); ?>
+                <!-- Hidden fields to preserve other settings -->
+                <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="<?php echo esc_attr($enabled); ?>" />
+                <input type="hidden" name="<?php echo esc_attr(UP_OPT_LICENSE_KEY); ?>" value="<?php echo esc_attr($licenseKey); ?>" />
+                <input type="hidden" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="<?php echo esc_attr($protectLogin); ?>" />
+
+                <div class="up-card">
+                    <h3>Only Protect These Paths <span style="color:#999;font-weight:400;">(optional)</span></h3>
+                    <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_ONLY_PATHS); ?>" placeholder="/checkout&#10;/account/*"><?php echo esc_textarea($onlyPaths); ?></textarea>
+                    <p class="description">One per line. Supports prefix patterns ending with <code>*</code>. If empty, all frontend paths are protected.</p>
+                </div>
+
+                <div class="up-card">
+                    <h3>Excluded Paths <span style="color:#999;font-weight:400;">(recommended)</span></h3>
+                    <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_EXCEPT_PATHS); ?>"><?php echo esc_textarea($exceptPaths); ?></textarea>
+                    <p class="description">Default excludes admin, REST API, and cron to prevent break risk. Modify with care.</p>
+                </div>
+
+                <?php submit_button('Save Path Rules'); ?>
+            </form>
+        </div>
+
+        <!-- HELP PANEL -->
+        <div class="up-panel" id="up-panel-help">
+            <div class="up-card">
+                <h3>Getting Started</h3>
+                <ol style="font-size:13px; color:#555; line-height:1.8;">
+                    <li>Ensure your <strong>API Key</strong> is set in the Protection tab.</li>
+                    <li>Enable protection and save. The agent starts intercepting requests immediately.</li>
+                    <li>Monitor events in the <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">AuraGuardian Console</a>.</li>
+                    <li>Start in <code>observe</code> mode (from the console), then switch to <code>enforce</code> once satisfied.</li>
+                </ol>
+            </div>
+
+            <div class="up-help-grid">
+                <div class="up-help-card">
+                    <div style="font-size:28px;">📖</div>
+                    <h4>WordPress Docs</h4>
+                    <p>Installation, path rules, and troubleshooting.</p>
+                    <a href="<?php echo esc_url($docsUrl); ?>" target="_blank">Read Documentation →</a>
+                </div>
+                <div class="up-help-card">
+                    <div style="font-size:28px;">💬</div>
+                    <h4>Support</h4>
+                    <p>Contact the AuraGuardian team directly.</p>
+                    <a href="<?php echo esc_url($supportUrl); ?>" target="_blank">Get Help →</a>
+                </div>
+                <div class="up-help-card">
+                    <div style="font-size:28px;">🔄</div>
+                    <h4>Auto-Updates</h4>
+                    <p>Plugin updates are delivered automatically via the platform.</p>
+                    <span style="font-size:12px;color:#999;">No action required</span>
+                </div>
+                <div class="up-help-card">
+                    <div style="font-size:28px;">🛡</div>
+                    <h4>Fail-Open Design</h4>
+                    <p>If the cloud is unreachable, your site operates normally.</p>
+                    <span style="font-size:12px;color:#999;">Zero downtime risk</span>
+                </div>
+            </div>
+        </div>
+
+        <script>
+        (function(){
+            // Tab switching
+            var tabs = document.querySelectorAll('.up-tab');
+            tabs.forEach(function(tab) {
+                tab.addEventListener('click', function() {
+                    tabs.forEach(function(t){ t.classList.remove('active'); });
+                    tab.classList.add('active');
+                    document.querySelectorAll('.up-panel').forEach(function(p){ p.classList.remove('active'); });
+                    document.getElementById('up-panel-' + tab.dataset.panel).classList.add('active');
+                });
+            });
+
+            // Connection test
+            var btn = document.getElementById('up-test-conn');
+            var result = document.getElementById('up-conn-result');
+            if (btn) {
+                btn.addEventListener('click', function() {
+                    result.textContent = 'Testing…';
+                    result.style.color = '#999';
+                    fetch('<?php echo esc_js($apiUrl); ?>/health', { method: 'GET', mode: 'cors' })
+                        .then(function(r) {
+                            if (r.ok) {
+                                result.textContent = '✓ Connected to AuraGuardian cloud.';
+                                result.style.color = '#00a32a';
+                            } else {
+                                result.textContent = '✗ Cloud responded with status ' + r.status;
+                                result.style.color = '#d63638';
+                            }
+                        })
+                        .catch(function() {
+                            result.textContent = '✗ Cannot reach AuraGuardian cloud. Check your server\'s outbound connections.';
+                            result.style.color = '#d63638';
+                        });
+                });
+            }
+        })();
+        </script>
+
     </div>
     <?php
 }
@@ -301,7 +479,7 @@ function up_boot_protection(): void
         $options['only_paths'] = $only;
     }
 
-    UltimateProtector::protect($licenseKey, $options);
+    AuraProtector::protect($licenseKey, $options);
 }
 
 add_action('plugins_loaded', 'up_boot_protection', 0);
