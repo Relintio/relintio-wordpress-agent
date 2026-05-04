@@ -91,9 +91,180 @@ function up_admin_menu(): void
         'ultimateprotector',
         'up_render_settings_page'
     );
+
+    add_submenu_page(
+        'ultimateprotector',
+        'Diagnostics',
+        'Diagnostics',
+        'manage_options',
+        'ultimateprotector-diagnostics',
+        'up_render_diagnostics_page'
+    );
 }
 
 add_action('admin_menu', 'up_admin_menu');
+
+function up_render_diagnostics_page(): void
+{
+    if (! current_user_can('manage_options')) {
+        return;
+    }
+
+    $apiUrl = UP_PLATFORM_API_URL;
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    $enabled = (int) get_option(UP_OPT_ENABLED, 1);
+    $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
+    $except = up_normalize_lines_to_patterns((string) get_option(UP_OPT_EXCEPT_PATHS, ''));
+    if ($except === []) {
+        $except = up_default_except_paths();
+    }
+
+    echo '<div class="wrap"><h1>AuraGuardian — Diagnostics</h1>';
+    echo '<table class="widefat" style="max-width:720px">';
+    echo '<tbody>';
+
+    // 1. Config
+    echo '<tr><td><strong>API URL</strong></td><td>' . esc_html($apiUrl) . '</td></tr>';
+    echo '<tr><td><strong>License Key</strong></td><td>' . esc_html(substr($licenseKey, 0, 8) . '…') . ' (' . strlen($licenseKey) . ' chars)</td></tr>';
+    echo '<tr><td><strong>Enabled</strong></td><td>' . ($enabled === 1 ? '✅ Yes' : '❌ No') . '</td></tr>';
+    echo '<tr><td><strong>Domain</strong></td><td>' . esc_html($domain) . '</td></tr>';
+    echo '<tr><td><strong>Except Paths</strong></td><td><code>' . esc_html(implode('</code>, <code>', $except)) . '</code></td></tr>';
+
+    // 2. Transport
+    $hasWpRemote = function_exists('wp_remote_post');
+    $hasCurl = function_exists('curl_init');
+    $hasFileGetContents = (bool) ini_get('allow_url_fopen');
+    echo '<tr><td><strong>wp_remote_post</strong></td><td>' . ($hasWpRemote ? '✅' : '❌') . '</td></tr>';
+    echo '<tr><td><strong>cURL</strong></td><td>' . ($hasCurl ? '✅' : '❌') . '</td></tr>';
+    echo '<tr><td><strong>allow_url_fopen</strong></td><td>' . ($hasFileGetContents ? '✅' : '❌') . '</td></tr>';
+    echo '<tr><td><strong>openssl</strong></td><td>' . (function_exists('openssl_decrypt') ? '✅' : '❌') . '</td></tr>';
+
+    // 3. Agent file check
+    $agentPath = __DIR__ . '/agent.php';
+    echo '<tr><td><strong>agent.php exists</strong></td><td>' . (file_exists($agentPath) ? '✅' : '❌ MISSING') . '</td></tr>';
+    if (file_exists($agentPath)) {
+        $agentSrc = file_get_contents($agentPath);
+        $hasPlaceholder = is_string($agentSrc) && str_contains($agentSrc, '{{API_URL}}');
+        echo '<tr><td><strong>agent.php placeholders</strong></td><td>' . ($hasPlaceholder ? '⚠️ {{API_URL}} NOT replaced — download ZIP from dashboard' : '✅ Replaced') . '</td></tr>';
+    }
+
+    // 4. API connectivity test
+    echo '</tbody></table>';
+    echo '<h2 style="margin-top:20px">API Connectivity Test</h2>';
+    echo '<table class="widefat" style="max-width:720px"><tbody>';
+
+    $verifyUrl = rtrim($apiUrl, '/') . '/agent/verify';
+    echo '<tr><td><strong>Verify URL</strong></td><td>' . esc_html($verifyUrl) . '</td></tr>';
+
+    $testPayload = json_encode([
+        'license_key'   => $licenseKey,
+        'domain'        => $domain,
+        'agent_version' => '2.2.0',
+        'agent_kind'    => 'php-thin',
+    ]);
+
+    $res = wp_remote_post($verifyUrl, [
+        'timeout' => 10,
+        'sslverify' => true,
+        'headers' => [
+            'Content-Type' => 'application/json',
+            'Accept'       => 'application/json',
+        ],
+        'body' => $testPayload,
+    ]);
+
+    if (is_wp_error($res)) {
+        echo '<tr><td><strong>Result</strong></td><td style="color:red">❌ WP_Error: ' . esc_html($res->get_error_message()) . '</td></tr>';
+
+        // Retry without SSL verification
+        $res2 = wp_remote_post($verifyUrl, [
+            'timeout' => 10,
+            'sslverify' => false,
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+            'body' => $testPayload,
+        ]);
+        if (is_wp_error($res2)) {
+            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:red">❌ ' . esc_html($res2->get_error_message()) . '</td></tr>';
+        } else {
+            $code2 = wp_remote_retrieve_response_code($res2);
+            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:orange">⚠️ HTTP ' . intval($code2) . ' — SSL certificate issue on this server</td></tr>';
+        }
+    } else {
+        $code = wp_remote_retrieve_response_code($res);
+        $body = wp_remote_retrieve_body($res);
+        echo '<tr><td><strong>HTTP Status</strong></td><td>' . ($code >= 200 && $code < 300 ? '✅ ' : '❌ ') . intval($code) . '</td></tr>';
+
+        $json = @json_decode((string) $body, true);
+        if (is_array($json)) {
+            echo '<tr><td><strong>Response status</strong></td><td>' . esc_html($json['status'] ?? 'N/A') . '</td></tr>';
+            echo '<tr><td><strong>Encrypted payload</strong></td><td>' . (! empty($json['payload']) ? '✅ Present (' . strlen($json['payload']) . ' bytes)' : '❌ Missing') . '</td></tr>';
+            echo '<tr><td><strong>Server intel version</strong></td><td>' . esc_html($json['intel_version'] ?? 'N/A') . '</td></tr>';
+
+            // Try decrypt
+            if (! empty($json['payload']) && ! empty($json['encrypted'])) {
+                $decoded = base64_decode($json['payload']);
+                if ($decoded !== false && strlen($decoded) >= 49) {
+                    $iv = substr($decoded, 0, 16);
+                    $hmac = substr($decoded, -32);
+                    $cipher = substr($decoded, 16, -32);
+                    $encKey = hash('sha256', $licenseKey, true);
+                    $macKey = hash('sha256', $licenseKey . ':hmac', true);
+                    $expectedHmac = hash_hmac('sha256', $iv . $cipher, $macKey, true);
+
+                    if (hash_equals($expectedHmac, $hmac)) {
+                        $plain = @openssl_decrypt($cipher, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
+                        if ($plain !== false) {
+                            $rules = @json_decode($plain, true);
+                            if (is_array($rules)) {
+                                echo '<tr><td><strong>Decrypt</strong></td><td style="color:green">✅ Success</td></tr>';
+                                echo '<tr><td><strong>Rule keys</strong></td><td><code>' . esc_html(implode('</code>, <code>', array_keys($rules))) . '</code></td></tr>';
+                                $geoCount = is_array($rules['block_geo'] ?? null) ? count($rules['block_geo']) : 0;
+                                $uaCount = is_array($rules['scanner_uas'] ?? null) ? count($rules['scanner_uas']) : 0;
+                                $ispCount = is_array($rules['banned_isps'] ?? null) ? count($rules['banned_isps']) : 0;
+                                echo '<tr><td><strong>Blocked geos</strong></td><td>' . $geoCount . '</td></tr>';
+                                echo '<tr><td><strong>Scanner UAs</strong></td><td>' . $uaCount . '</td></tr>';
+                                echo '<tr><td><strong>Banned ISPs</strong></td><td>' . $ispCount . '</td></tr>';
+                            } else {
+                                echo '<tr><td><strong>Decrypt</strong></td><td style="color:red">❌ Decrypted but not valid JSON</td></tr>';
+                            }
+                        } else {
+                            echo '<tr><td><strong>Decrypt</strong></td><td style="color:red">❌ openssl_decrypt failed</td></tr>';
+                        }
+                    } else {
+                        echo '<tr><td><strong>Decrypt</strong></td><td style="color:red">❌ HMAC mismatch — license key may differ</td></tr>';
+                    }
+                } else {
+                    echo '<tr><td><strong>Decrypt</strong></td><td style="color:red">❌ Payload too short or base64 failed</td></tr>';
+                }
+            }
+        } else {
+            echo '<tr><td><strong>Response body</strong></td><td style="color:red">❌ Not valid JSON: ' . esc_html(substr((string) $body, 0, 200)) . '</td></tr>';
+        }
+    }
+
+    // 5. Cache status
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    echo '</tbody></table>';
+    echo '<h2 style="margin-top:20px">Cache Status</h2>';
+    echo '<table class="widefat" style="max-width:720px"><tbody>';
+    echo '<tr><td><strong>Cache dir</strong></td><td>' . esc_html($cacheDir) . '</td></tr>';
+    echo '<tr><td><strong>Cache file</strong></td><td>' . esc_html($cacheFile) . '</td></tr>';
+    echo '<tr><td><strong>Cache exists</strong></td><td>' . (file_exists($cacheFile) ? '✅ Yes (age: ' . (time() - filemtime($cacheFile)) . 's)' : '❌ No') . '</td></tr>';
+    if (file_exists($cacheFile)) {
+        $cached = @file_get_contents($cacheFile);
+        $cacheData = is_string($cached) ? @json_decode($cached, true) : null;
+        if (is_array($cacheData)) {
+            echo '<tr><td><strong>Cached rule keys</strong></td><td><code>' . esc_html(implode('</code>, <code>', array_keys($cacheData))) . '</code></td></tr>';
+        } else {
+            echo '<tr><td><strong>Cache content</strong></td><td style="color:red">❌ Invalid</td></tr>';
+        }
+    }
+    echo '<tr><td><strong>Cache dir writable</strong></td><td>' . (is_dir($cacheDir) && is_writable($cacheDir) ? '✅' : (is_writable(sys_get_temp_dir()) ? '⚠️ Dir not created yet' : '❌ Not writable')) . '</td></tr>';
+    echo '</tbody></table>';
+
+    echo '</div>';
+}
 
 function up_admin_menu_icon(): string
 {
