@@ -710,6 +710,25 @@ function up_boot_protection(): void
 
     AuraProtector::protect($licenseKey, $options);
 
+    // WordPress-native non-blocking heartbeat (5-minute throttle via transient).
+    // Uses wp_remote_post with 'blocking' => false — fire-and-forget, never delays page rendering.
+    $hbTransientKey = 'up_hb_' . md5($licenseKey . ($domain ?? 'unknown'));
+    if (false === get_transient($hbTransientKey)) {
+        set_transient($hbTransientKey, 1, 300); // 5-minute throttle
+        wp_remote_post(rtrim(UP_PLATFORM_API_URL, '/') . '/agent/heartbeat', [
+            'blocking'  => false,
+            'timeout'   => 0.01,
+            'sslverify' => true,
+            'headers'   => ['Content-Type' => 'application/json'],
+            'body'      => wp_json_encode([
+                'license_key'   => $licenseKey,
+                'domain'        => $domain ?? 'unknown',
+                'agent_version' => UP_WP_PLUGIN_VERSION,
+                'timestamp'     => time(),
+            ]),
+        ]);
+    }
+
     // WordPress-specific: inject Obsidian payload via wp_footer as a reliable
     // fallback. The PHP agent's ob_start approach can be bypassed by caching
     // plugins that apply gzip before the buffer callback fires.
