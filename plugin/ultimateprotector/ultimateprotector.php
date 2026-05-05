@@ -709,6 +709,24 @@ function up_boot_protection(): void
     }
 
     AuraProtector::protect($licenseKey, $options);
+
+    // WordPress-specific: inject Obsidian payload via wp_footer as a reliable
+    // fallback. The PHP agent's ob_start approach can be bypassed by caching
+    // plugins that apply gzip before the buffer callback fires.
+    if (class_exists('AuraProtector') && method_exists('AuraProtector', 'getLastRules')) {
+        $rules = AuraProtector::getLastRules();
+        if (! empty($rules['obsidian_active'])) {
+            add_action('wp_footer', static function () use ($rules): void {
+                if (method_exists('AuraProtector', 'buildObsidianInjection')) {
+                    $injection = AuraProtector::buildObsidianInjection($rules);
+                    if ($injection !== '') {
+                        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                        echo $injection;
+                    }
+                }
+            }, 9999);
+        }
+    }
 }
 
 add_action('plugins_loaded', 'up_boot_protection', 0);

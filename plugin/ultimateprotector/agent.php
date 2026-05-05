@@ -1,0 +1,1004 @@
+<?php
+/**
+ * AuraGuardian Protection Agent (PHP)
+ *
+ * Thin-client agent that connects to the AuraGuardian API, retrieves
+ * your encrypted protection ruleset, and enforces it at the edge.
+ *
+ * @package  AuraGuardian
+ * @version  2.0.0
+ * @link     https://auraguardian.co/docs
+ * @license  Proprietary — see https://auraguardian.co/legal/terms
+ */
+
+if (! class_exists('AuraProtector')) {
+    class AuraProtector
+    {
+        private const VERSION       = '2.7.0';
+        private const CACHE_TTL     = 60;
+        private const MAX_UA_LENGTH = 1024;
+        private const LOG_BATCH_SIZE = 20;
+
+        // --- Additive scoring thresholds (ported from OG engine) ---
+        private const THRESHOLDS = [
+            'ALLOW' => 0, 'SLOW' => 40, 'CHALLENGE' => 60, 'DECOY' => 75, 'BLOCK' => 85,
+        ];
+
+        // --- Token-bucket rate limiter ---
+        private const RL_RATE_PER_SEC = 8;
+        private const RL_BURST = 24;
+        private const RL_ROUTE_MULTIPLIERS = [
+            '^/login'     => 0.4,
+            '^/auth'      => 0.4,
+            '^/api/'      => 0.7,
+            '^/assets/'   => 2.0,
+            '^/wp-login'  => 0.4,
+            '^/wp-admin'  => 0.5,
+        ];
+
+        private const DECOY_HTML = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Scheduled Maintenance</title><style>body{background:#0a0a0a;color:#aaa;font-family:system-ui;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}.box{text-align:center;max-width:480px}h1{font-size:1.5rem;color:#fff;margin:0 0 1rem}p{color:#666;font-size:.875rem}</style></head><body><div class="box"><h1>Scheduled Maintenance</h1><p>We are currently performing scheduled maintenance. Please try again later.</p><p style="color:#444;font-size:.75rem;margin-top:2rem">ETA: ~15 minutes</p></div></body></html>';
+
+        /**
+         * Branded block page HTML — premium AuraGuardian design.
+         * Placeholders: {{IP}}, {{REASON}}, {{RAY_ID}}, {{TIME}}
+         */
+        private const BRANDED_BLOCK_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Denied — AuraGuardian</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:#08080c;color:#d4d4d8;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}.bg{position:fixed;inset:0;z-index:0}.bg::before{content:"";position:absolute;top:-50%;left:-50%;width:200%;height:200%;background:radial-gradient(ellipse at 30% 20%,rgba(99,102,241,.08) 0%,transparent 60%),radial-gradient(ellipse at 70% 80%,rgba(244,63,94,.06) 0%,transparent 60%);animation:drift 20s ease-in-out infinite alternate}@keyframes drift{0%{transform:translate(0,0) rotate(0deg)}100%{transform:translate(30px,-20px) rotate(2deg)}}.card{position:relative;z-index:1;max-width:520px;width:90%;background:rgba(15,15,20,.85);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:48px 40px;text-align:center;backdrop-filter:blur(40px);-webkit-backdrop-filter:blur(40px);box-shadow:0 25px 50px -12px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05)}.shield{width:64px;height:64px;margin:0 auto 24px;position:relative}.shield svg{width:100%;height:100%;filter:drop-shadow(0 0 20px rgba(99,102,241,.3))}.shield::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:conic-gradient(from 0deg,transparent 0%,rgba(99,102,241,.4) 25%,transparent 50%,rgba(244,63,94,.4) 75%,transparent 100%);animation:spin 3s linear infinite;mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px))}@keyframes spin{to{transform:rotate(360deg)}}h1{font-size:24px;font-weight:700;color:#fff;margin-bottom:8px;letter-spacing:-.02em}.subtitle{font-size:15px;color:#71717a;line-height:1.5;margin-bottom:32px}.meta{background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:16px 20px;text-align:left;font-family:"SF Mono","Cascadia Code","Fira Code",monospace;font-size:12px;color:#52525b}.meta .row{display:flex;justify-content:space-between;padding:4px 0}.meta .row+.row{border-top:1px solid rgba(255,255,255,.04)}.meta .label{color:#71717a}.meta .value{color:#a1a1aa;text-align:right;max-width:60%;word-break:break-all}.footer{margin-top:32px;font-size:11px;color:#3f3f46}.footer a{color:#6366f1;text-decoration:none;font-weight:500}.footer a:hover{text-decoration:underline}@media(max-width:480px){.card{padding:32px 24px}h1{font-size:20px}}</style></head><body><div class="bg"></div><div class="card"><div class="shield"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" fill="url(#g)" opacity=".15"/><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" stroke="url(#g)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="g" x1="3" y1="2" x2="21" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#f43f5e"/></linearGradient></defs></svg></div><h1>Access Denied</h1><p class="subtitle">This request has been blocked by the site&#39;s security system.</p><div class="meta"><div class="row"><span class="label">Ray ID</span><span class="value">{{RAY_ID}}</span></div><div class="row"><span class="label">Your IP</span><span class="value">{{IP}}</span></div><div class="row"><span class="label">Reason</span><span class="value">{{REASON}}</span></div><div class="row"><span class="label">Time</span><span class="value">{{TIME}}</span></div></div><p class="footer">Protected by <a href="https://auraguardian.co" target="_blank" rel="noopener">AuraGuardian</a></p></div></body></html>';
+
+        private const SEO_HOSTS = [
+            'googlebot.com', 'google.com', 'search.msn.com',
+            'yandex.ru', 'yandex.net', 'yandex.com',
+            'crawl.yahoo.net', 'yahoo.com',
+            'baidu.com', 'baidu.jp',
+            'naver.com', 'seznam.cz', 'sogou.com',
+            'duckduckgo.com', 'bing.com',
+            'facebookexternalhit.com', 'facebook.com',
+            'twitterbot.com', 'twitter.com',
+            'linkedinbot.com', 'linkedin.com',
+            'applebot.apple.com', 'apple.com',
+            'pinterestbot.com', 'pinterest.com',
+        ];
+
+        private static ?array $logBuffer = null;
+        private static string $licenseKey = '';
+        private static string $apiUrl = '';
+        private static ?array $lastRules = null;
+
+        /**
+         * Initialize protection for the current request.
+         *
+         * @param  string               $licenseKey  Your AuraGuardian license key
+         * @param  array<string,mixed>   $options     Optional: 'only_paths', 'except_paths', 'api_url'
+         */
+        public static function protect(string $licenseKey, array $options = []): void
+        {
+            self::$licenseKey = $licenseKey;
+            self::$apiUrl = $options['api_url']
+                ?? (defined('UP_PLATFORM_API_URL') ? UP_PLATFORM_API_URL : '{{API_URL}}');
+
+            $host  = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+            $uri   = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+            $path  = strtolower(parse_url($uri, PHP_URL_PATH) ?: '/');
+
+            // Path filtering (supports trailing * wildcards, e.g. /wp-admin/*)
+            if (! empty($options['only_paths'])) {
+                $match = false;
+                foreach ($options['only_paths'] as $p) {
+                    if (self::pathMatches($path, $p)) { $match = true; break; }
+                }
+                if (! $match) return;
+            }
+            if (! empty($options['except_paths'])) {
+                foreach ($options['except_paths'] as $p) {
+                    if (self::pathMatches($path, $p)) return;
+                }
+            }
+
+            // Static asset bypass
+            if (preg_match('/\.(css|js|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|map|webp|avif)$/i', $path)) {
+                return;
+            }
+
+            $rules = self::loadRules($licenseKey, self::$apiUrl, $host);
+            if (empty($rules)) return;
+
+            self::$lastRules = $rules;
+            self::enforce($rules, $path);
+        }
+
+        /**
+         * Get the last decoded ruleset (for WordPress plugin integration).
+         */
+        public static function getLastRules(): ?array
+        {
+            return self::$lastRules;
+        }
+
+        /**
+         * Fetch and cache the protection ruleset from the API.
+         */
+        private static function loadRules(string $key, string $apiUrl, string $host): array
+        {
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($key . $host) . '.dat';
+
+            if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < self::CACHE_TTL) {
+                $cached = @file_get_contents($cacheFile);
+                if ($cached !== false) {
+                    $data = @json_decode($cached, true);
+                    if (is_array($data)) return $data;
+                }
+            }
+
+            $payload = self::httpPost(
+                rtrim($apiUrl, '/') . '/agent/verify',
+                [
+                    'license_key'   => $key,
+                    'domain'        => $host,
+                    'agent_version' => self::VERSION,
+                    'agent_kind'    => 'php-thin',
+                ],
+                5
+            );
+
+            if ($payload === null) return [];
+
+            $response = @json_decode($payload, true);
+            if (! is_array($response)) return [];
+
+            // Handle non-success statuses (expired, outdated)
+            $status = $response['status'] ?? '';
+            if ($status === 'expired' || $status === 'outdated') return [];
+
+            if (empty($response['payload']) || empty($response['encrypted'])) return [];
+
+            $decoded = base64_decode($response['payload']);
+            if ($decoded === false || strlen($decoded) < 49) return [];
+
+            $iv         = substr($decoded, 0, 16);
+            $hmac       = substr($decoded, -32);
+            $ciphertext = substr($decoded, 16, -32);
+
+            $encKey       = hash('sha256', $key, true);
+            $macKey       = hash('sha256', $key . ':hmac', true);
+            $expectedHmac = hash_hmac('sha256', $iv . $ciphertext, $macKey, true);
+
+            if (! hash_equals($expectedHmac, $hmac)) return [];
+
+            $plain = @openssl_decrypt($ciphertext, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
+            if ($plain === false) return [];
+
+            $rules = @json_decode($plain, true);
+            if (! is_array($rules)) return [];
+
+            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            @file_put_contents($cacheFile, json_encode($rules), LOCK_EX);
+
+            return $rules;
+        }
+
+        /**
+         * Enforce the decoded ruleset against the current request.
+         */
+        private static function enforce(array $rules, string $path): void
+        {
+            $ip = self::clientIp();
+            $rawUa = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+            if (strlen($rawUa) > self::MAX_UA_LENGTH) {
+                $rawUa = substr($rawUa, 0, self::MAX_UA_LENGTH);
+            }
+            $ua = strtolower($rawUa);
+            $ref = strtolower((string) ($_SERVER['HTTP_REFERER'] ?? ''));
+
+            // Resolve IP intelligence: country + ISP/org via API
+            // Check geo headers first (fast path if CDN provides it)
+            $country = self::geoCountry($ip);
+            $org = null;
+
+            // Always resolve via API to get country (if missing) and org (for ISP blocking)
+            $intel = self::ipIntel($ip);
+            if ($country === null && $intel !== null) {
+                $country = ($intel['country'] ?? null) ?: null;
+                if ($country === 'XX') $country = null;
+            }
+            $org = $intel['org'] ?? null;
+
+            $ctx = [
+                'ip' => $ip,
+                'ua' => $rawUa,
+                'method' => $_SERVER['REQUEST_METHOD'] ?? 'GET',
+                'host' => $_SERVER['HTTP_HOST'] ?? '',
+                'path' => $path,
+                'country' => $country,
+                'isp' => $org,
+                'asn' => $intel['asn'] ?? null,
+            ];
+
+            // Initialize log buffer
+            self::$logBuffer = [];
+            register_shutdown_function([self::class, 'flushLogs']);
+
+            // --- Honeypot trap ---
+            if ($path === '/.well-known/aura-trap') {
+                self::logEvent('BLOCK', 'Honeypot Trap', 'honeypot', $ctx);
+                self::block('Automated behavior detected.', 'Honeypot Trap', $rules);
+            }
+
+            // --- Passport check (challenge flow) ---
+            $passportValue = hash('sha256', 'verified' . self::$licenseKey);
+            if (
+                (isset($_COOKIE['aura_passport']) && $_COOKIE['aura_passport'] === $passportValue)
+                || (isset($_COOKIE['up_passport']) && $_COOKIE['up_passport'] === $passportValue)
+            ) {
+                // Passed challenge — allow through
+                self::logEvent('ALLOW', 'Passport', null, $ctx);
+                return;
+            }
+
+            // --- Token exchange (up_token → aura_passport cookie) ---
+            $getParams = [];
+            parse_str($_SERVER['QUERY_STRING'] ?? '', $getParams);
+            if (isset($getParams['up_token'])) {
+                $decoded = base64_decode($getParams['up_token']);
+                if ($decoded && str_contains($decoded, '::')) {
+                    [$ts, $sig] = explode('::', $decoded, 2);
+                    if (time() - (int) $ts <= 120) {
+                        $calcSig = hash_hmac('sha256', $ts . '|' . self::$licenseKey, self::$licenseKey);
+                        if (hash_equals($calcSig, $sig)) {
+                            $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                                || ($_SERVER['SERVER_PORT'] ?? null) == 443;
+                            setcookie('aura_passport', $passportValue, [
+                                'expires' => time() + 86400 * 7, 'path' => '/',
+                                'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax',
+                            ]);
+                            self::logEvent('ALLOW', 'Token Exchange', null, $ctx);
+                            // Redirect to clean URL without token
+                            header('Location: ' . strtok($uri, '?'));
+                            exit;
+                        }
+                    }
+                }
+                // Invalid or expired token — block
+                self::block('Invalid verification token.', 'Token Exchange Failed', $rules);
+            }
+
+            // --- Whitelist IPs ---
+            $whitelistIps = $rules['whitelist_ips'] ?? [];
+            if (is_array($whitelistIps) && in_array($ip, $whitelistIps, true)) {
+                self::logEvent('ALLOW', 'Whitelisted IP', null, $ctx);
+                return;
+            }
+
+            // --- SEO Safety: handle search engine crawlers ---
+            if (! empty($rules['seo_safety_enabled'])) {
+                // SEO safety ON: allow verified crawlers through
+                if (self::isVerifiedCrawler($ip, $ua)) {
+                    self::logEvent('ALLOW', 'SEO Safety', null, $ctx);
+                    return;
+                }
+            } else {
+                // SEO safety OFF: ALL bots are denied.
+                // Verified real crawlers → soft block (no ban). Fakes → hard block (ban).
+                $crawlerUas = ['googlebot', 'bingbot', 'yandex', 'baiduspider', 'duckduckbot', 'slurp', 'applebot', 'facebookexternalhit', 'twitterbot', 'linkedinbot', 'pinterestbot'];
+                foreach ($crawlerUas as $bot) {
+                    if (str_contains($ua, $bot)) {
+                        if (self::isVerifiedCrawler($ip, $ua)) {
+                            // Real crawler — soft block (no ban, just 403)
+                            self::logEvent('BLOCK', 'SEO Disabled — Verified Crawler: ' . $bot, 'seo_disabled_crawler', $ctx);
+                            self::respondSoftBlock('Search engine access is currently disabled on this site.', 'SEO Disabled', $rules);
+                        }
+                        // Fake crawler — hard block + ban
+                        self::logEvent('BLOCK', 'Fake Crawler: ' . $bot, 'fake_crawler', $ctx);
+                        self::block('Access denied', 'Fake Crawler Detected', $rules);
+                    }
+                }
+            }
+
+            // --- L1: Global IP Blocklist ---
+            $globalBlocked = $rules['global_blocked_ips'] ?? [];
+            if (is_array($globalBlocked) && in_array($ip, $globalBlocked, true)) {
+                self::logEvent('BLOCK', 'Global Blocklist', 'global_blocklist', $ctx);
+                self::block('Access denied', 'Global Blocklist', $rules);
+            }
+
+            // --- L2: Geo Firewall (whitelist/blacklist mode) ---
+            // Geo blocks use soft-block: IP is NOT auto-banned.
+            // Real humans can retry with VPN or request whitelist.
+            $blockGeo = $rules['block_geo'] ?? [];
+            if (is_array($blockGeo) && ! empty($blockGeo) && $country) {
+                $geoMode = $rules['geo_mode'] ?? 'blacklist';
+                $inList = in_array(strtoupper($country), array_map('strtoupper', $blockGeo), true);
+                $shouldBlock = ($geoMode === 'whitelist') ? !$inList : $inList;
+                if ($shouldBlock) {
+                    self::logEvent('BLOCK', 'Geo Firewall', 'geo_soft', $ctx);
+                    self::respondSoftBlock('Access restricted in your region.', 'Geo Firewall', $rules);
+                }
+            }
+
+            // --- L3: VPN/Proxy Detection ---
+            if (! empty($rules['block_vpn'])) {
+                // Check proxy domains via rDNS
+                $proxyDomains = $rules['proxy_domains'] ?? [];
+                if (is_array($proxyDomains) && ! empty($proxyDomains)) {
+                    $rdns = strtolower((string) @gethostbyaddr($ip));
+                    if ($rdns && $rdns !== $ip) {
+                        foreach ($proxyDomains as $domain) {
+                            $domain = strtolower(trim((string) $domain));
+                            if ($domain !== '' && str_contains($rdns, $domain)) {
+                                self::logEvent('BLOCK', 'VPN/Proxy', 'vpn_proxy', $ctx);
+                                self::block('VPN/Proxy detected', 'VPN Shield', $rules);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- L4: Scanner UA Signatures ---
+            $scannerUas = $rules['scanner_uas'] ?? [];
+            if (is_array($scannerUas)) {
+                foreach ($scannerUas as $pattern) {
+                    $pattern = strtolower(trim((string) $pattern));
+                    if ($pattern !== '' && str_contains($ua, $pattern)) {
+                        self::logEvent('BLOCK', 'Scanner UA', 'scanner_ua', $ctx);
+                        self::block('Access denied', 'Scanner Detected', $rules);
+                    }
+                }
+            }
+
+            // --- L4b: Bot UA Regex ---
+            $botRegex = $rules['bot_ua_regex'] ?? '';
+            if (is_string($botRegex) && $botRegex !== '') {
+                $pattern = '/' . str_replace('/', '\\/', $botRegex) . '/i';
+                if (@preg_match($pattern, $rawUa) === 1) {
+                    self::logEvent('BLOCK', 'Bot UA Regex', 'bot_regex', $ctx);
+                    self::block('Access denied', 'Bot Detected', $rules);
+                }
+            }
+
+            // --- L5: Banned ISPs/ASNs (via MaxMind org name from API) ---
+            $bannedIsps = $rules['banned_isps'] ?? [];
+            $bannedAsns = $rules['banned_asns'] ?? [];
+            $allBanned = array_merge(
+                is_array($bannedIsps) ? $bannedIsps : [],
+                is_array($bannedAsns) ? $bannedAsns : []
+            );
+            if (! empty($allBanned) && $org !== null && $org !== '') {
+                $orgLower = strtolower($org);
+                foreach ($allBanned as $needle) {
+                    $needle = strtolower(trim((string) $needle));
+                    if ($needle !== '' && str_contains($orgLower, $needle)) {
+                        self::logEvent('BLOCK', 'Banned ISP/ASN: ' . $org, 'banned_isp', $ctx);
+                        self::block('Access denied', 'Banned Network', $rules);
+                    }
+                }
+                // Also check rDNS as secondary signal
+                $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
+                if ($rdns && $rdns !== $ip) {
+                    foreach ($allBanned as $needle) {
+                        $needle = strtolower(trim((string) $needle));
+                        if ($needle !== '' && str_contains($rdns, $needle)) {
+                            self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
+                            self::block('Access denied', 'Banned Network', $rules);
+                        }
+                    }
+                }
+            } elseif (! empty($allBanned)) {
+                // Fallback to rDNS only if API didn't return org
+                $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
+                if ($rdns && $rdns !== $ip) {
+                    foreach ($allBanned as $needle) {
+                        $needle = strtolower(trim((string) $needle));
+                        if ($needle !== '' && str_contains($rdns, $needle)) {
+                            self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
+                            self::block('Access denied', 'Banned Network', $rules);
+                        }
+                    }
+                }
+            }
+
+            // --- L6: Banned Referrers ---
+            $bannedReferrers = $rules['banned_referrers'] ?? [];
+            if (is_array($bannedReferrers) && $ref !== '') {
+                foreach ($bannedReferrers as $badRef) {
+                    $badRef = strtolower(trim((string) $badRef));
+                    if ($badRef !== '' && str_contains($ref, $badRef)) {
+                        self::logEvent('BLOCK', 'Bad Referrer', 'bad_referrer', $ctx);
+                        self::block('Access denied', 'Bad Referrer', $rules);
+                    }
+                }
+            }
+
+            // --- L7: Sensitivity-adjusted thresholds ---
+            // Instead of blanket-challenging all traffic, sensitivity
+            // lowers the scoring thresholds so the engine is stricter.
+            $sensitivity = $rules['sensitivity'] ?? 'medium';
+            $thresholds = self::THRESHOLDS;
+            if ($sensitivity === 'high') {
+                $thresholds = ['ALLOW' => 0, 'SLOW' => 20, 'CHALLENGE' => 40, 'DECOY' => 60, 'BLOCK' => 75];
+            } elseif ($sensitivity === 'paranoid') {
+                $thresholds = ['ALLOW' => 0, 'SLOW' => 10, 'CHALLENGE' => 25, 'DECOY' => 50, 'BLOCK' => 65];
+            }
+
+            // --- Deep Scan: Additive Scoring Engine ---
+            [$score, $scoreReasons] = self::scoreRequest($ip, $rawUa, $_SERVER['REQUEST_METHOD'] ?? 'GET', $path);
+            $ctx['risk_score'] = $score;
+
+            if ($score >= $thresholds['BLOCK']) {
+                self::logEvent('BLOCK', 'High Risk Score (' . $score . '): ' . implode(', ', $scoreReasons), 'high_risk_score', $ctx);
+                self::block('Access denied', 'Risk Assessment', $rules);
+            }
+            if ($score >= $thresholds['DECOY']) {
+                self::logEvent('DECOY', 'Decoy Score (' . $score . '): ' . implode(', ', $scoreReasons), 'decoy', $ctx);
+                self::respondDecoy($rules);
+            }
+            if ($score >= $thresholds['CHALLENGE']) {
+                self::logEvent('CHALLENGE', 'Challenge Score (' . $score . '): ' . implode(', ', $scoreReasons), 'challenge_score', $ctx);
+                self::respondChallenge();
+            }
+            if ($score >= $thresholds['SLOW']) {
+                self::logEvent('SLOW', 'Slow Score (' . $score . '): ' . implode(', ', $scoreReasons), 'slow', $ctx);
+                self::respondSlow();
+                // continues to allow after delay
+            }
+
+            // --- Obsidian Layer (full client-side injection) ---
+            if (! empty($rules['obsidian_active'])) {
+                // Security headers
+                if (! empty($rules['obsidian_headers'])) {
+                    header('X-Content-Type-Options: nosniff');
+                    header('X-Frame-Options: SAMEORIGIN');
+                    header('X-XSS-Protection: 1; mode=block');
+                }
+
+                // Build client-side injection payload
+                $injection = self::buildObsidianInjection($rules);
+                if ($injection !== '') {
+                    ob_start(static function (string $buffer) use ($injection): string {
+                        // Skip compressed output
+                        $headers = headers_list();
+                        foreach ($headers as $h) {
+                            if (stripos($h, 'content-encoding:') === 0 && stripos($h, 'identity') === false) {
+                                return $buffer;
+                            }
+                        }
+                        // Only inject into HTML responses
+                        $isHtml = false;
+                        foreach ($headers as $h) {
+                            if (stripos($h, 'content-type:') === 0 && stripos($h, 'text/html') !== false) {
+                                $isHtml = true;
+                                break;
+                            }
+                        }
+                        if (! $isHtml && stripos($buffer, '<html') === false) {
+                            return $buffer;
+                        }
+                        $pos = stripos($buffer, '</body>');
+                        if ($pos !== false) {
+                            return substr($buffer, 0, $pos) . $injection . substr($buffer, $pos);
+                        }
+                        return $buffer . $injection;
+                    });
+                }
+            }
+
+            self::logEvent('ALLOW', 'Clean Traffic', null, $ctx);
+        }
+
+        /**
+         * Build the Obsidian client-side injection payload (honeypot + JS guards).
+         * Mirrors the Node obsidian.js module for feature parity.
+         */
+        public static function buildObsidianInjection(array $rules): string
+        {
+            $parts = [];
+
+            // Invisible honeypot link — bots that follow it are auto-blocked
+            if (! empty($rules['obsidian_active'])) {
+                $parts[] = '<a href="/.well-known/aura-trap" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">&nbsp;</a>';
+            }
+
+            // Client-side JS guards
+            $js = '';
+            if (! empty($rules['guard_rightclick'])) {
+                $js .= "document.addEventListener('contextmenu',function(e){e.preventDefault();});";
+            }
+            if (! empty($rules['guard_devtools'])) {
+                $js .= "document.onkeydown=function(e){if(e.keyCode==123||(e.ctrlKey&&e.shiftKey&&e.keyCode=='I'.charCodeAt(0))||(e.ctrlKey&&e.shiftKey&&e.keyCode=='J'.charCodeAt(0))||(e.ctrlKey&&e.keyCode=='U'.charCodeAt(0)))return false;};";
+            }
+            if (! empty($rules['guard_copy'])) {
+                $js .= "document.addEventListener('copy',function(e){try{var t=(e.clipboardData||window.clipboardData);if(!t)return;var s=window.getSelection?String(window.getSelection()):'';if(!s)return;t.setData('text/plain',s+'\\n\\n[Protected by Aura]');e.preventDefault();}catch(_e){}});";
+            }
+
+            $mode = ($rules['obsidian_mode'] ?? 'compat') === 'aggressive' ? 'aggressive' : 'compat';
+
+            if (! empty($rules['obsidian_text']) && $mode === 'aggressive') {
+                $js .= "(function(){function s(n){if(n.nodeType===3){n.nodeValue=n.nodeValue.split('').join('\\u200C');}else if(n.nodeType===1&&n.tagName!=='SCRIPT'&&n.tagName!=='STYLE'){for(var i=0;i<n.childNodes.length;i++){s(n.childNodes[i]);}}};window.addEventListener('load',function(){try{s(document.body);}catch(_e){}},{once:true});})();";
+            }
+
+            if (! empty($rules['obsidian_css'])) {
+                if ($mode === 'aggressive') {
+                    $js .= "(function(){function run(){try{var n=['ax-99','bz-22','c-al'];var all=document.querySelectorAll('*');for(var j=0;j<all.length;j++){all[j].classList.add(n[Math.floor(Math.random()*n.length)]);}}catch(_e){}}window.addEventListener('load',function(){setTimeout(run,50);},{once:true});})();";
+                } else {
+                    $js .= "(function(){function run(){try{var roots=['#app','#__next','[data-reactroot]'];for(var i=0;i<roots.length;i++){if(document.querySelector(roots[i]))return;}var n=['ax-99','bz-22','c-al'];var all=document.querySelectorAll('*');for(var j=0;j<all.length;j++){all[j].classList.add(n[Math.floor(Math.random()*n.length)]);}}catch(_e){}}if('requestIdleCallback' in window){requestIdleCallback(run,{timeout:1200});}else{window.addEventListener('load',function(){setTimeout(run,250);});}})();";
+                }
+            }
+
+            if ($js !== '') {
+                $parts[] = '<script id="aura-obsidian">(function(){try{' . $js . '}catch(_e){}})();</script>';
+            }
+
+            return implode('', $parts);
+        }
+
+        /**
+         * Verify crawler via forward-confirmed rDNS.
+         */
+        private static function isVerifiedCrawler(string $ip, string $ua): bool
+        {
+            // Quick UA check first
+            $crawlerUas = ['googlebot', 'bingbot', 'yandex', 'baiduspider', 'duckduckbot', 'slurp', 'applebot', 'facebookexternalhit', 'twitterbot', 'linkedinbot', 'pinterestbot'];
+            $isCrawlerUa = false;
+            foreach ($crawlerUas as $bot) {
+                if (str_contains($ua, $bot)) {
+                    $isCrawlerUa = true;
+                    break;
+                }
+            }
+            if (! $isCrawlerUa) return false;
+
+            // Forward-confirmed rDNS
+            $rdns = strtolower((string) @gethostbyaddr($ip));
+            if (! $rdns || $rdns === $ip) return false;
+
+            $forwardIps = array_map('strval', @gethostbynamel($rdns) ?: []);
+            if (! in_array($ip, $forwardIps, true)) return false;
+
+            foreach (self::SEO_HOSTS as $host) {
+                if (str_ends_with($rdns, '.' . $host) || $rdns === $host) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // =======================================================
+        // Additive scoring engine (ported from OG UltimateProtector)
+        // =======================================================
+
+        /**
+         * Score the current request by stacking weighted signals.
+         * Returns [int $score, string[] $reasons].
+         */
+        private static function scoreRequest(string $ip, string $ua, string $method, string $path): array
+        {
+            $score = 0;
+            $reasons = [];
+
+            // Token-bucket rate limit check
+            $mult = self::routeMultiplier($path);
+            $rl = self::consumeToken($ip, $mult);
+            if ($rl['exceeded']) { $score += 35; $reasons[] = 'rate_burst'; }
+
+            // UA quality signals
+            if ($ua === '') {
+                $score += 50; $reasons[] = 'ua_empty';
+            } elseif (strlen($ua) < 10) {
+                $score += 25; $reasons[] = 'ua_too_short';
+            }
+
+            // Missing Accept-Language
+            $acceptLang = $_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '';
+            if (empty($acceptLang)) { $score += 20; $reasons[] = 'no_accept_language'; }
+
+            // Missing or generic Accept header
+            $accept = $_SERVER['HTTP_ACCEPT'] ?? '';
+            if (empty($accept) || $accept === '*/*') { $score += 15; $reasons[] = 'generic_accept'; }
+
+            // Connection: close (HTTP/1.0 bot signal)
+            $conn = $_SERVER['HTTP_CONNECTION'] ?? '';
+            if (strtolower($conn) === 'close') { $score += 10; $reasons[] = 'conn_close'; }
+
+            // POST with no Referer (programmatic submission)
+            if ($method === 'POST' && empty($_SERVER['HTTP_REFERER'])) {
+                $score += 15; $reasons[] = 'post_no_referer';
+            }
+
+            return [max(0, min(100, $score)), $reasons];
+        }
+
+        /**
+         * Get the rate-limit multiplier for a given route.
+         */
+        private static function routeMultiplier(string $path): float
+        {
+            foreach (self::RL_ROUTE_MULTIPLIERS as $rx => $m) {
+                if (preg_match("#{$rx}#i", $path)) return $m;
+            }
+            return 1.0;
+        }
+
+        /**
+         * Token-bucket rate limiter per IP (file-based state).
+         */
+        private static function consumeToken(string $ip, float $mult): array
+        {
+            $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard' . DIRECTORY_SEPARATOR . 'rl';
+            if (!is_dir($dir)) @mkdir($dir, 0700, true);
+            $fn = $dir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
+
+            $now = microtime(true);
+            $data = @json_decode((string) @file_get_contents($fn), true);
+            if (!is_array($data) || !isset($data['ts'])) {
+                $data = ['ts' => $now, 'tokens' => self::RL_BURST];
+            }
+
+            $elapsed = $now - (float) $data['ts'];
+            $added = $elapsed * self::RL_RATE_PER_SEC * $mult;
+            $data['tokens'] = min(self::RL_BURST * $mult, (float) $data['tokens'] + $added);
+            $data['ts'] = $now;
+
+            $exceeded = false;
+            if ($data['tokens'] >= 1) {
+                $data['tokens']--;
+            } else {
+                $exceeded = true;
+            }
+
+            @file_put_contents($fn, json_encode($data), LOCK_EX);
+            return ['exceeded' => $exceeded];
+        }
+
+        /**
+         * Artificial delay for SLOW tier (punishes automated scanners).
+         */
+        private static function respondSlow(): void
+        {
+            usleep(2_000_000);
+        }
+
+        /**
+         * Serve decoy content (maintenance page) for mid-range risk scores.
+         */
+        private static function respondDecoy(array $rules): void
+        {
+            http_response_code(200);
+            if (!empty($rules['cloak_html'])) {
+                echo $rules['cloak_html'];
+            } else {
+                echo self::DECOY_HTML;
+            }
+            exit;
+        }
+
+        /**
+         * Redirect to challenge page via opaque token.
+         */
+        private static function respondChallenge(): void
+        {
+            $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+            $currentUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http')
+                . '://' . ($_SERVER['HTTP_HOST'] ?? '') . strtok($uri, '?');
+            $baseUrl = str_replace('/api', '', rtrim(self::$apiUrl, '/'));
+
+            $token = null;
+            try {
+                $resp = self::httpPost(
+                    rtrim(self::$apiUrl, '/') . '/agent/challenge/init',
+                    ['license_key' => self::$licenseKey, 'return_url' => $currentUrl],
+                    2
+                );
+                if ($resp) {
+                    $json = @json_decode($resp, true);
+                    if (is_array($json) && ($json['status'] ?? null) === 'success' && ! empty($json['token'])) {
+                        $token = $json['token'];
+                    }
+                }
+            } catch (\Throwable $e) {}
+
+            if ($token) {
+                header('Location: ' . $baseUrl . '/security-check?' . http_build_query(['token' => $token]));
+            } else {
+                // Fallback: block page instead of leaking license key
+                self::block('Verification required. Please try again.', 'Challenge Unavailable');
+            }
+            exit;
+        }
+
+        /**
+         * Log an event for telemetry.
+         */
+        private static function logEvent(string $action, string $reason, ?string $ruleId, array $ctx): void
+        {
+            if (self::$logBuffer === null) return;
+            self::$logBuffer[] = [
+                'action'     => $action,
+                'reason'     => $reason,
+                'rule_id'    => $ruleId,
+                'ip'         => $ctx['ip'] ?? '',
+                'ua'         => $ctx['ua'] ?? '',
+                'method'     => $ctx['method'] ?? '',
+                'host'       => $ctx['host'] ?? '',
+                'path'       => $ctx['path'] ?? '',
+                'country'    => $ctx['country'] ?? '',
+                'risk_score' => $ctx['risk_score'] ?? 0,
+                'isp'        => $ctx['isp'] ?? null,
+                'asn'        => $ctx['asn'] ?? null,
+                'timestamp'  => time(),
+            ];
+        }
+
+        /**
+         * Flush accumulated log events to the API (shutdown hook).
+         * The API expects one event per POST with top-level fields.
+         */
+        public static function flushLogs(): void
+        {
+            if (empty(self::$logBuffer) || empty(self::$licenseKey) || empty(self::$apiUrl)) return;
+
+            $batch = array_slice(self::$logBuffer, 0, self::LOG_BATCH_SIZE);
+            self::$logBuffer = null; // prevent re-entry
+
+            $logUrl = rtrim(self::$apiUrl, '/') . '/agent/log';
+
+            foreach ($batch as $event) {
+                try {
+                    self::httpPost($logUrl, [
+                        'license_key'  => self::$licenseKey,
+                        'ip'           => $event['ip'] ?? '',
+                        'action'       => $event['action'] ?? 'ALLOW',
+                        'reason'       => $event['reason'] ?? '',
+                        'reason_code'  => $event['rule_id'] ?? null,
+                        'user_agent'   => $event['ua'] ?? '',
+                        'country'      => $event['country'] ?? 'XX',
+                        'method'       => $event['method'] ?? '',
+                        'host'         => $event['host'] ?? '',
+                        'path'         => $event['path'] ?? '/',
+                        'isp'          => $event['isp'] ?? null,
+                        'asn'          => $event['asn'] ?? null,
+                        'risk_score'   => $event['risk_score'] ?? 0,
+                        'agent_kind'   => 'php-thin',
+                        'agent_version'=> self::VERSION,
+                    ], 2);
+                } catch (\Throwable $e) {}
+            }
+        }
+
+        /**
+         * Match a request path against a pattern (supports trailing wildcards).
+         * e.g. "/wp-admin/*" matches "/wp-admin/options.php"
+         *      "/wp-login.php" matches exactly "/wp-login.php"
+         */
+        private static function pathMatches(string $path, string $pattern): bool
+        {
+            $pattern = strtolower(trim($pattern));
+            if ($pattern === '' || $pattern === '*') return true;
+
+            // Strip trailing wildcard indicators for prefix matching
+            if (str_ends_with($pattern, '/*')) {
+                $prefix = substr($pattern, 0, -2);
+                return str_starts_with($path, $prefix);
+            }
+            if (str_ends_with($pattern, '*')) {
+                $prefix = substr($pattern, 0, -1);
+                return str_starts_with($path, $prefix);
+            }
+
+            // Exact match (or prefix for directory-like paths ending with /)
+            return $path === $pattern || str_starts_with($path, $pattern . '/');
+        }
+
+        /**
+         * Unified HTTP POST — uses the best available transport.
+         * Priority: wp_remote_post (WordPress) → cURL → file_get_contents
+         *
+         * @return string|null  Response body or null on failure.
+         */
+        private static function httpPost(string $url, array $data, int $timeout = 5): ?string
+        {
+            $json = json_encode($data, JSON_UNESCAPED_SLASHES);
+            if (! is_string($json)) return null;
+
+            // 1. WordPress HTTP API (handles SSL, proxy, and server quirks)
+            if (function_exists('wp_remote_post')) {
+                $res = wp_remote_post($url, [
+                    'timeout'   => $timeout,
+                    'sslverify' => true,
+                    'headers'   => [
+                        'Content-Type' => 'application/json',
+                        'Accept'       => 'application/json',
+                    ],
+                    'body' => $json,
+                ]);
+                if (is_wp_error($res)) return null;
+                $code = (int) wp_remote_retrieve_response_code($res);
+                if ($code < 200 || $code >= 500) return null;
+                $body = wp_remote_retrieve_body($res);
+                return is_string($body) && $body !== '' ? $body : null;
+            }
+
+            // 2. cURL
+            if (function_exists('curl_init')) {
+                $ch = curl_init($url);
+                if ($ch === false) return null;
+                curl_setopt_array($ch, [
+                    CURLOPT_POST           => true,
+                    CURLOPT_POSTFIELDS     => $json,
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json'],
+                    CURLOPT_TIMEOUT        => $timeout,
+                    CURLOPT_CONNECTTIMEOUT => $timeout,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                    CURLOPT_FOLLOWLOCATION => false,
+                ]);
+                $result = curl_exec($ch);
+                $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+                if (! is_string($result) || $result === '' || $code < 200 || $code >= 500) return null;
+                return $result;
+            }
+
+            // 3. file_get_contents (last resort)
+            $result = @file_get_contents($url, false, stream_context_create([
+                'http' => [
+                    'method'  => 'POST',
+                    'header'  => "Content-Type: application/json\r\nAccept: application/json\r\n",
+                    'content' => $json,
+                    'timeout' => $timeout,
+                    'ignore_errors' => true,
+                ],
+                'ssl' => ['verify_peer' => true],
+            ]));
+
+            return is_string($result) && $result !== '' ? $result : null;
+        }
+
+        /**
+         * Hard block — serves branded block page. IP will be auto-banned via telemetry pipeline.
+         */
+        private static function block(string $message, string $reason, ?array $rules = null): void
+        {
+            // Aura Shield: use server-provided cloak page if available
+            if ($rules !== null && ! empty($rules['cloak_html'])) {
+                http_response_code(200); // cloak returns 200 to confuse scanners
+                echo $rules['cloak_html'];
+                exit;
+            }
+
+            http_response_code(403);
+            echo self::renderBrandedBlock($reason);
+            exit;
+        }
+
+        /**
+         * Soft block — serves branded block page but uses a non-escalating reason code.
+         * IP is NOT auto-banned. Used for geo firewall and verified-crawler-when-SEO-OFF.
+         */
+        private static function respondSoftBlock(string $message, string $reason, ?array $rules = null): void
+        {
+            if ($rules !== null && ! empty($rules['cloak_html'])) {
+                http_response_code(200);
+                echo $rules['cloak_html'];
+                exit;
+            }
+
+            http_response_code(403);
+            echo self::renderBrandedBlock($reason);
+            exit;
+        }
+
+        /**
+         * Render the branded AuraGuardian block page.
+         */
+        private static function renderBrandedBlock(string $reason): string
+        {
+            $rid  = 'RAY-' . bin2hex(random_bytes(6));
+            $ip   = self::clientIp();
+            $time = gmdate('Y-m-d\TH:i:s\Z');
+            return str_replace(
+                ['{{RAY_ID}}', '{{IP}}', '{{REASON}}', '{{TIME}}'],
+                [htmlspecialchars($rid), htmlspecialchars($ip), htmlspecialchars($reason), $time],
+                self::BRANDED_BLOCK_HTML
+            );
+        }
+
+        private static function clientIp(): string
+        {
+            foreach (['HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP', 'REMOTE_ADDR'] as $key) {
+                $val = $_SERVER[$key] ?? null;
+                if ($val) {
+                    $ip = trim(explode(',', $val)[0]);
+                    if (filter_var($ip, FILTER_VALIDATE_IP)) return $ip;
+                }
+            }
+            return '0.0.0.0';
+        }
+
+        private static function geoCountry(string $ip): ?string
+        {
+            $headers = [
+                'HTTP_CF_IPCOUNTRY',
+                'HTTP_X_COUNTRY_CODE',
+                'HTTP_X_AZURE_GEO_COUNTRY_PC',
+                'HTTP_X_APPENGINE_COUNTRY',
+                'HTTP_GEOIP_COUNTRY_CODE',
+                'HTTP_X_GEO_COUNTRY',
+                'HTTP_CI_GEOIP_COUNTRY_CODE',
+            ];
+            foreach ($headers as $h) {
+                if (! empty($_SERVER[$h])) {
+                    return strtoupper(substr($_SERVER[$h], 0, 2));
+                }
+            }
+            if (function_exists('geoip_country_code_by_name')) {
+                $code = @geoip_country_code_by_name($ip);
+                return $code ?: null;
+            }
+            return null;
+        }
+
+        /**
+         * Resolve IP intelligence (country + ISP/org) via the AuraGuardian API.
+         * Uses MaxMind on the server side. Results cached to disk for 24 hours.
+         *
+         * @return array{country:?string, org:?string}|null
+         */
+        private static function ipIntel(string $ip): ?array
+        {
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard' . DIRECTORY_SEPARATOR . 'geo';
+            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
+
+            // Check file cache
+            if (is_file($cacheFile)) {
+                $age = time() - filemtime($cacheFile);
+                $cached = @file_get_contents($cacheFile);
+                if ($cached !== false) {
+                    $data = @json_decode($cached, true);
+                    if (is_array($data)) {
+                        // Successful results: 24h cache. Failed results (null): 5 min cache
+                        $hasData = !empty($data['country']) || !empty($data['org']);
+                        $ttl = $hasData ? 86400 : 300;
+                        if ($age < $ttl) {
+                            return $data;
+                        }
+                    }
+                }
+            }
+
+            // Call API
+            $result = ['country' => null, 'org' => null, 'asn' => null];
+            try {
+                $resp = self::httpPost(
+                    rtrim(self::$apiUrl, '/') . '/agent/geo-lookup',
+                    ['license_key' => self::$licenseKey, 'ip' => $ip],
+                    3
+                );
+                if ($resp) {
+                    $json = @json_decode($resp, true);
+                    if (is_array($json)) {
+                        $country = $json['country'] ?? null;
+                        if (is_string($country) && strlen($country) === 2 && $country !== 'XX') {
+                            $result['country'] = strtoupper($country);
+                        }
+                        $org = $json['org'] ?? null;
+                        if (is_string($org) && $org !== '') {
+                            $result['org'] = $org;
+                        }
+                        $asn = $json['asn'] ?? null;
+                        if (is_string($asn) && $asn !== '') {
+                            $result['asn'] = $asn;
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {}
+
+            // Persist to disk cache
+            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            @file_put_contents($cacheFile, json_encode($result), LOCK_EX);
+
+            return $result;
+        }
+    }
+}
+
+if (! defined('UP_PLATFORM_API_URL')) {
+    define('UP_PLATFORM_API_URL', '{{API_URL}}');
+}
