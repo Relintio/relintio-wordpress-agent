@@ -2,7 +2,7 @@
 /**
  * Plugin Name: AuraGuardian
  * Description: AuraGuardian cloud security agent for WordPress.
- * Version: 1.0.1
+ * Version: 1.1.0
  * Author: AuraGuardian
  */
 
@@ -10,7 +10,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.0.1');
+define('UP_WP_PLUGIN_VERSION', '1.1.0');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
@@ -396,6 +396,7 @@ function up_render_settings_page(): void
         <!-- Tabs -->
         <div class="up-tabs" id="up-tabs">
             <button class="up-tab active" data-panel="status">Status</button>
+            <button class="up-tab" data-panel="cache">Cache</button>
             <button class="up-tab" data-panel="protection">Protection</button>
             <button class="up-tab" data-panel="paths">Path Rules</button>
             <button class="up-tab" data-panel="help">Help</button>
@@ -548,6 +549,38 @@ function up_render_settings_page(): void
             </div>
         </div>
 
+        <!-- CACHE PANEL -->
+        <div class="up-panel" id="up-panel-cache">
+            <div class="up-card">
+                <h3>Agent Cache</h3>
+                <p class="description" style="margin-bottom:12px;">The agent caches protection rules locally to reduce API calls. Purge the cache to force a fresh rule download.</p>
+                <?php
+                $licKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+                $dom = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
+                $cDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+                $cFile = $cDir . DIRECTORY_SEPARATOR . md5($licKey . $dom) . '.dat';
+                $cacheExists = file_exists($cFile);
+                $cacheAge = $cacheExists ? (time() - filemtime($cFile)) : 0;
+                ?>
+                <div class="up-status-grid" style="margin-bottom:16px;">
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache Status</div>
+                        <div class="up-stat-value"><?php echo $cacheExists ? '✓ Cached' : '✗ Empty'; ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache Age</div>
+                        <div class="up-stat-value"><?php echo $cacheExists ? $cacheAge . 's' : '—'; ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache Dir</div>
+                        <div class="up-stat-value" style="font-size:11px;"><code><?php echo esc_html($cDir); ?></code></div>
+                    </div>
+                </div>
+                <button type="button" class="up-conn-btn" id="up-purge-cache" style="background:#d63638;">🗑 Purge Agent Cache</button>
+                <div class="up-conn-result" id="up-purge-result"></div>
+            </div>
+        </div>
+
         <script>
         (function(){
             // Tab switching
@@ -581,6 +614,31 @@ function up_render_settings_page(): void
                         .catch(function() {
                             result.textContent = '✗ Cannot reach AuraGuardian cloud. Check your server\'s outbound connections.';
                             result.style.color = '#d63638';
+                        });
+                });
+            }
+
+            // Cache purge
+            var purgeBtn = document.getElementById('up-purge-cache');
+            var purgeResult = document.getElementById('up-purge-result');
+            if (purgeBtn) {
+                purgeBtn.addEventListener('click', function() {
+                    purgeResult.textContent = 'Purging…';
+                    purgeResult.style.color = '#999';
+                    fetch(ajaxurl + '?action=up_purge_cache&_wpnonce=' + encodeURIComponent('<?php echo wp_create_nonce('up_purge_cache'); ?>'), { method: 'POST' })
+                        .then(function(r) { return r.json(); })
+                        .then(function(data) {
+                            if (data.success) {
+                                purgeResult.textContent = '✓ ' + data.data;
+                                purgeResult.style.color = '#00a32a';
+                            } else {
+                                purgeResult.textContent = '✗ ' + (data.data || 'Failed');
+                                purgeResult.style.color = '#d63638';
+                            }
+                        })
+                        .catch(function() {
+                            purgeResult.textContent = '✗ Request failed.';
+                            purgeResult.style.color = '#d63638';
                         });
                 });
             }
@@ -654,6 +712,182 @@ function up_boot_protection(): void
 }
 
 add_action('plugins_loaded', 'up_boot_protection', 0);
+
+// --- Cache Purge ---
+
+function up_flush_agent_cache(): array
+{
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $deleted = [];
+
+    // Main rules cache
+    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    if (is_file($cacheFile)) {
+        @unlink($cacheFile);
+        $deleted[] = 'rules';
+    }
+
+    // rDNS cache files
+    if (is_dir($cacheDir)) {
+        foreach (glob($cacheDir . DIRECTORY_SEPARATOR . 'rdns_*.json') as $f) {
+            @unlink($f);
+            $deleted[] = basename($f);
+        }
+    }
+
+    // Rate limiter state
+    $rlDir = $cacheDir . DIRECTORY_SEPARATOR . 'rl';
+    if (is_dir($rlDir)) {
+        foreach (glob($rlDir . DIRECTORY_SEPARATOR . '*.json') as $f) {
+            @unlink($f);
+        }
+        $deleted[] = 'rate_limiter';
+    }
+
+    return $deleted;
+}
+
+add_action('wp_ajax_up_purge_cache', function () {
+    if (! current_user_can('manage_options')) {
+        wp_send_json_error('Unauthorized', 403);
+    }
+    check_ajax_referer('up_purge_cache');
+
+    $deleted = up_flush_agent_cache();
+    $msg = empty($deleted)
+        ? 'Cache was already empty.'
+        : 'Purged: ' . implode(', ', $deleted);
+    wp_send_json_success($msg);
+});
+
+// --- Admin Bar Node (LiteSpeed-style) ---
+
+function up_admin_bar_menu(WP_Admin_Bar $bar): void
+{
+    if (! current_user_can('manage_options')) {
+        return;
+    }
+
+    $enabled = (int) get_option(UP_OPT_ENABLED, 1);
+    $statusIcon = $enabled ? '🛡' : '⏸';
+    $statusText = $enabled ? 'Active' : 'Off';
+
+    $bar->add_node([
+        'id'    => 'auraguardian',
+        'title' => $statusIcon . ' AuraGuardian <span style="font-size:10px;opacity:0.6;margin-left:4px;">' . $statusText . '</span>',
+        'href'  => admin_url('admin.php?page=ultimateprotector'),
+        'meta'  => ['class' => 'auraguardian-bar'],
+    ]);
+
+    $bar->add_node([
+        'id'     => 'auraguardian-purge',
+        'parent' => 'auraguardian',
+        'title'  => '🗑 Purge Cache',
+        'href'   => '#',
+        'meta'   => [
+            'onclick' => 'fetch(ajaxurl+"?action=up_purge_cache&_wpnonce=' . wp_create_nonce('up_purge_cache') . '",{method:"POST"}).then(function(r){return r.json()}).then(function(d){alert(d.success?"✓ "+d.data:"✗ "+d.data)});return false;',
+        ],
+    ]);
+
+    $bar->add_node([
+        'id'     => 'auraguardian-settings',
+        'parent' => 'auraguardian',
+        'title'  => '⚙ Settings',
+        'href'   => admin_url('admin.php?page=ultimateprotector'),
+    ]);
+
+    $bar->add_node([
+        'id'     => 'auraguardian-diag',
+        'parent' => 'auraguardian',
+        'title'  => '🔍 Diagnostics',
+        'href'   => admin_url('admin.php?page=ultimateprotector-diagnostics'),
+    ]);
+
+    $apiUrl = UP_PLATFORM_API_URL;
+    $dashUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+    $bar->add_node([
+        'id'     => 'auraguardian-console',
+        'parent' => 'auraguardian',
+        'title'  => '🖥 Platform Console',
+        'href'   => $dashUrl,
+        'meta'   => ['target' => '_blank'],
+    ]);
+}
+
+add_action('admin_bar_menu', 'up_admin_bar_menu', 80);
+
+// --- Dashboard Widget ---
+
+function up_dashboard_widget(): void
+{
+    wp_add_dashboard_widget(
+        'auraguardian_dashboard',
+        '🛡 AuraGuardian',
+        'up_render_dashboard_widget'
+    );
+}
+
+function up_render_dashboard_widget(): void
+{
+    $enabled = (int) get_option(UP_OPT_ENABLED, 1);
+    $statusColor = $enabled ? '#00a32a' : '#d63638';
+    $statusLabel = $enabled ? 'Active' : 'Disabled';
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheExists = file_exists($cacheFile);
+    $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) . 's' : '—';
+
+    $apiUrl = UP_PLATFORM_API_URL;
+    $dashUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+
+    ?>
+    <style>
+        .up-dw { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        .up-dw-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+        .up-dw-item { background: #f9f9f9; border-radius: 6px; padding: 10px; }
+        .up-dw-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #999; margin-bottom: 3px; }
+        .up-dw-val { font-size: 14px; font-weight: 700; color: #1d2327; }
+        .up-dw-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+        .up-dw-links a { display: inline-block; padding: 4px 10px; border-radius: 4px; font-size: 11px; font-weight: 600; text-decoration: none; border: 1px solid #ddd; color: #555; transition: all 0.2s; }
+        .up-dw-links a:hover { border-color: #6c3baa; color: #6c3baa; }
+        .up-dw-purge { background: #d63638; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 11px; font-weight: 700; cursor: pointer; }
+        .up-dw-purge:hover { background: #b52e30; }
+        .up-dw-footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid #eee; text-align: center; }
+        .up-dw-footer a { font-size: 11px; color: #6c3baa; text-decoration: none; font-weight: 600; }
+    </style>
+    <div class="up-dw">
+        <div class="up-dw-grid">
+            <div class="up-dw-item">
+                <div class="up-dw-label">Protection</div>
+                <div class="up-dw-val" style="color:<?php echo esc_attr($statusColor); ?>;"><?php echo esc_html($statusLabel); ?></div>
+            </div>
+            <div class="up-dw-item">
+                <div class="up-dw-label">Cache Age</div>
+                <div class="up-dw-val"><?php echo esc_html($cacheAge); ?></div>
+            </div>
+        </div>
+        <button type="button" class="up-dw-purge" onclick="fetch(ajaxurl+'?action=up_purge_cache&_wpnonce=<?php echo wp_create_nonce('up_purge_cache'); ?>',{method:'POST'}).then(function(r){return r.json()}).then(function(d){alert(d.success?'✓ '+d.data:'✗ '+d.data);location.reload();})">
+            🗑 Purge Cache
+        </button>
+        <div class="up-dw-links">
+            <a href="<?php echo esc_url(admin_url('admin.php?page=ultimateprotector')); ?>">⚙ Settings</a>
+            <a href="<?php echo esc_url($dashUrl); ?>" target="_blank">🖥 Console</a>
+            <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/docs/wordpress'); ?>" target="_blank">📖 Docs</a>
+            <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/pricing'); ?>" target="_blank">💰 Pricing</a>
+        </div>
+        <div class="up-dw-footer">
+            <a href="https://auraguardian.co" target="_blank" rel="noopener">Powered by AuraGuardian — Cloud Security for WordPress</a>
+        </div>
+    </div>
+    <?php
+}
+
+add_action('wp_dashboard_setup', 'up_dashboard_widget');
 
 // --- Private updates (no wordpress.org) ---
 
