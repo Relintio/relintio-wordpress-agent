@@ -755,11 +755,35 @@ add_action('wp_ajax_up_purge_cache', function () {
     }
     check_ajax_referer('up_purge_cache');
 
+    // 1. Local file purge
     $deleted = up_flush_agent_cache();
-    $msg = empty($deleted)
-        ? 'Cache was already empty.'
-        : 'Purged: ' . implode(', ', $deleted);
-    wp_send_json_success($msg);
+
+    // 2. Broadcast to platform API (bumps rules_version so all remote agents re-sync)
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    $remoteOk = false;
+    if ($licenseKey !== '') {
+        $purgeUrl = rtrim(UP_PLATFORM_API_URL, '/') . '/agent/purge-cache';
+        $res = wp_remote_post($purgeUrl, [
+            'timeout' => 10,
+            'sslverify' => true,
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+            'body' => wp_json_encode(['license_key' => $licenseKey]),
+        ]);
+        if (! is_wp_error($res)) {
+            $code = (int) wp_remote_retrieve_response_code($res);
+            $remoteOk = ($code >= 200 && $code < 300);
+        }
+    }
+
+    $parts = [];
+    if (! empty($deleted)) {
+        $parts[] = 'Local: ' . implode(', ', $deleted);
+    } else {
+        $parts[] = 'Local cache was already empty';
+    }
+    $parts[] = $remoteOk ? 'Remote: agents will re-sync' : 'Remote: signal not confirmed';
+
+    wp_send_json_success(implode(' · ', $parts));
 });
 
 // --- Admin Bar Node (LiteSpeed-style) ---
