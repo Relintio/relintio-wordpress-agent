@@ -14,8 +14,9 @@
 if (! class_exists('AuraProtector')) {
     class AuraProtector
     {
-        private const VERSION       = '2.7.0';
+        private const VERSION       = '2.8.0';
         private const CACHE_TTL     = 60;
+        private const HEARTBEAT_INTERVAL = 300; // 5 minutes
         private const MAX_UA_LENGTH = 1024;
         private const LOG_BATCH_SIZE = 20;
 
@@ -102,6 +103,10 @@ if (! class_exists('AuraProtector')) {
             if (empty($rules)) return;
 
             self::$lastRules = $rules;
+
+            // Fire heartbeat (throttled to every 5 minutes via file cache).
+            self::sendHeartbeat($host);
+
             self::enforce($rules, $path);
         }
 
@@ -311,6 +316,29 @@ if (! class_exists('AuraProtector')) {
                 if ($shouldBlock) {
                     self::logEvent('BLOCK', 'Geo Firewall', 'geo_soft', $ctx);
                     self::respondSoftBlock('Access restricted in your region.', 'Geo Firewall', $rules);
+                }
+            }
+
+            // --- L2.5: CIDR Infrastructure Blocking ---
+            $blockedCidrs = $rules['blocked_cidrs'] ?? [];
+            if (is_array($blockedCidrs) && ! empty($blockedCidrs)) {
+                foreach ($blockedCidrs as $cidr) {
+                    if (is_string($cidr) && $cidr !== '' && self::cidrMatch($ip, $cidr)) {
+                        self::logEvent('BLOCK', 'Blocked CIDR', 'blocked_cidr', $ctx);
+                        self::block('IP in blocked infrastructure range.', 'Blocked CIDR', $rules);
+                    }
+                }
+            }
+
+            // --- L2.7: Honeypot Header Detection ---
+            $honeypotHeaders = $rules['honeypot_headers'] ?? [];
+            if (is_array($honeypotHeaders) && ! empty($honeypotHeaders)) {
+                foreach ($honeypotHeaders as $header) {
+                    $phpKey = 'HTTP_' . strtoupper(str_replace('-', '_', (string) $header));
+                    if (isset($_SERVER[$phpKey]) && $_SERVER[$phpKey] !== '') {
+                        self::logEvent('BLOCK', 'Honeypot Header', 'honeypot_header', $ctx);
+                        self::block('Scanner signature detected in request headers.', 'Honeypot Header', $rules);
+                    }
                 }
             }
 
@@ -602,6 +630,19 @@ if (! class_exists('AuraProtector')) {
                 $score += 15; $reasons[] = 'post_no_referer';
             }
 
+            // Scanner keyword match in UA (soft signal via scoring, not hard block)
+            $scannerKeywords = self::$lastRules['scanner_keywords'] ?? [];
+            if (is_array($scannerKeywords) && ! empty($scannerKeywords) && $ua !== '') {
+                $uaLower = strtolower($ua);
+                foreach ($scannerKeywords as $kw) {
+                    $kw = strtolower(trim((string) $kw));
+                    if ($kw !== '' && str_contains($uaLower, $kw)) {
+                        $score += 40; $reasons[] = 'scanner_keyword';
+                        break;
+                    }
+                }
+            }
+
             return [max(0, min(100, $score)), $reasons];
         }
 
@@ -724,6 +765,77 @@ if (! class_exists('AuraProtector')) {
                 'asn'        => $ctx['asn'] ?? null,
                 'timestamp'  => time(),
             ];
+        }
+
+        /**
+         * Send a lightweight heartbeat ping to the platform (throttled to every 5 minutes).
+         *
+         * Uses a separate file-based throttle so the heartbeat fires even when the
+         * 60-second rule cache prevents /verify calls. The platform uses this to
+         * maintain a TTL-based "alive" status: if no heartbeat arrives within
+         * 6 minutes, the agent is automatically considered offline.
+         *
+         * NON-BLOCKING: Uses CURLOPT_TIMEOUT_MS => 50 and CURLOPT_NOSIGNAL => 1
+         * to guarantee the heartbeat never delays page rendering.
+         */
+        private static function sendHeartbeat(string $domain): void
+        {
+            if (empty(self::$licenseKey) || empty(self::$apiUrl)) return;
+
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . 'hb_' . md5(self::$licenseKey . $domain) . '.dat';
+
+            // Throttle: only send once every HEARTBEAT_INTERVAL seconds.
+            if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < self::HEARTBEAT_INTERVAL) {
+                return;
+            }
+
+            // Touch the throttle file immediately (before the HTTP call).
+            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            @file_put_contents($cacheFile, (string) time(), LOCK_EX);
+
+            // Non-blocking POST — 50 ms hard cap, fire-and-forget.
+            try {
+                $url  = rtrim(self::$apiUrl, '/') . '/agent/heartbeat';
+                $json = json_encode([
+                    'license_key'   => self::$licenseKey,
+                    'domain'        => $domain,
+                    'agent_version' => self::VERSION,
+                    'timestamp'     => time(),
+                ], JSON_UNESCAPED_SLASHES);
+
+                if (function_exists('curl_init')) {
+                    $ch = curl_init($url);
+                    if ($ch !== false) {
+                        curl_setopt_array($ch, [
+                            CURLOPT_POST           => true,
+                            CURLOPT_POSTFIELDS     => $json,
+                            CURLOPT_RETURNTRANSFER => true,
+                            CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+                            CURLOPT_TIMEOUT_MS     => 50,
+                            CURLOPT_NOSIGNAL       => 1,
+                            CURLOPT_SSL_VERIFYPEER => true,
+                            CURLOPT_FOLLOWLOCATION => false,
+                        ]);
+                        @curl_exec($ch);
+                        curl_close($ch);
+                    }
+                } else {
+                    // Fallback: stream with 1-second timeout (best-effort)
+                    @file_get_contents($url, false, stream_context_create([
+                        'http' => [
+                            'method'  => 'POST',
+                            'header'  => "Content-Type: application/json\r\n",
+                            'content' => $json,
+                            'timeout' => 1,
+                            'ignore_errors' => true,
+                        ],
+                        'ssl' => ['verify_peer' => true],
+                    ]));
+                }
+            } catch (\Throwable $e) {
+                // Heartbeat is best-effort; never block page rendering.
+            }
         }
 
         /**
@@ -910,6 +1022,38 @@ if (! class_exists('AuraProtector')) {
                 }
             }
             return '0.0.0.0';
+        }
+
+        /**
+         * Check if an IP address falls within a CIDR range (IPv4 + IPv6).
+         */
+        private static function cidrMatch(string $ip, string $cidr): bool
+        {
+            if (strpos($cidr, '/') === false) return false;
+            [$subnet, $mask] = explode('/', $cidr);
+            $isIpV6 = (strpos($ip, ':') !== false);
+            $isSubnetV6 = (strpos($subnet, ':') !== false);
+            if ($isIpV6 !== $isSubnetV6) return false;
+
+            if ($isIpV6) {
+                $ipBin = @inet_pton($ip);
+                $subnetBin = @inet_pton($subnet);
+                if ($ipBin === false || $subnetBin === false) return false;
+                $mask = (int) $mask;
+                $len = (int) floor($mask / 8);
+                if (substr($ipBin, 0, $len) !== substr($subnetBin, 0, $len)) return false;
+                $rem = $mask % 8;
+                if ($rem > 0) {
+                    return (ord($ipBin[$len]) & (0xFF << (8 - $rem))) === (ord($subnetBin[$len]) & (0xFF << (8 - $rem)));
+                }
+                return true;
+            }
+
+            $ipLong = ip2long($ip);
+            $subnetLong = ip2long($subnet);
+            if ($ipLong === false || $subnetLong === false) return false;
+            $mask = -1 << (32 - (int) $mask);
+            return ($ipLong & $mask) === ($subnetLong & $mask);
         }
 
         private static function geoCountry(string $ip): ?string
