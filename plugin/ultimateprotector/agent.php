@@ -125,12 +125,21 @@ if (! class_exists('AuraProtector')) {
         {
             $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
             $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($key . $host) . '.dat';
+            $cacheMac  = $cacheFile . '.mac';
 
-            if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < self::CACHE_TTL) {
+            if (is_file($cacheFile) && is_file($cacheMac) && (time() - filemtime($cacheFile)) < self::CACHE_TTL) {
                 $cached = @file_get_contents($cacheFile);
-                if ($cached !== false) {
-                    $data = @json_decode($cached, true);
-                    if (is_array($data)) return $data;
+                $storedMac = @file_get_contents($cacheMac);
+                if ($cached !== false && $storedMac !== false) {
+                    // Verify cache integrity — prevents cache poisoning on shared hosting
+                    $expectedMac = hash_hmac('sha256', $cached, $key);
+                    if (hash_equals($expectedMac, $storedMac)) {
+                        $data = @json_decode($cached, true);
+                        if (is_array($data)) return self::sanitizeRules($data);
+                    }
+                    // HMAC mismatch — cache was tampered with, delete and re-fetch
+                    @unlink($cacheFile);
+                    @unlink($cacheMac);
                 }
             }
 
@@ -175,10 +184,53 @@ if (! class_exists('AuraProtector')) {
             $rules = @json_decode($plain, true);
             if (! is_array($rules)) return [];
 
+            $rules = self::sanitizeRules($rules);
+
             if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
-            @file_put_contents($cacheFile, json_encode($rules), LOCK_EX);
+            $jsonRules = json_encode($rules);
+            @file_put_contents($cacheFile, $jsonRules, LOCK_EX);
+            @chmod($cacheFile, 0600);
+            // Write HMAC sidecar for integrity verification on next read
+            @file_put_contents($cacheMac, hash_hmac('sha256', $jsonRules, $key), LOCK_EX);
+            @chmod($cacheMac, 0600);
 
             return $rules;
+        }
+
+        /**
+         * Sanitize rules to prevent injection via cloak_html or any
+         * HTML-bearing field. Strips <script> tags, event handlers, and
+         * dangerous URI schemes.
+         */
+        private static function sanitizeRules(array $rules): array
+        {
+            $htmlFields = ['cloak_html'];
+            foreach ($htmlFields as $field) {
+                if (isset($rules[$field]) && is_string($rules[$field])) {
+                    $rules[$field] = self::sanitizeHtml($rules[$field]);
+                }
+            }
+            return $rules;
+        }
+
+        /**
+         * Strip dangerous content from HTML strings:
+         * - <script> tags and their content
+         * - on* event handler attributes
+         * - javascript: / data: URI schemes in href/src/action
+         */
+        private static function sanitizeHtml(string $html): string
+        {
+            // Remove <script>...</script> blocks (including multiline)
+            $html = preg_replace('#<script\b[^>]*>.*?</script>#si', '', $html);
+            // Remove standalone <script> tags (unclosed)
+            $html = preg_replace('#<script\b[^>]*>#si', '', $html);
+            // Remove on* event handlers (onclick, onerror, onload, etc.)
+            $html = preg_replace('#\s+on[a-z]+\s*=\s*(["\']).*?\1#si', '', $html);
+            $html = preg_replace('#\s+on[a-z]+\s*=\s*[^\s>]+#si', '', $html);
+            // Remove javascript: and data: URI schemes
+            $html = preg_replace('#(href|src|action)\s*=\s*(["\'])\s*(javascript|data)\s*:.*?\2#si', '$1=$2#$2', $html);
+            return $html;
         }
 
         /**
