@@ -57,7 +57,7 @@ require_once ABSPATH . 'wp-content/plugins/ultimateprotector/ultimateprotector.p
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `UP_LICENSE_KEY` | — | License key from AuraGuardian console |
-| `UP_API_URL` | `https://api.auraguardian.com` | API endpoint |
+| `UP_API_URL` | `https://auraguardian.co/api` | API endpoint |
 | `UP_MODE` | `enforce` | `observe` (log only) or `enforce` |
 | `UP_LOG_ALLOWED` | `false` | Log ALLOW-tier requests |
 | `UP_RATE_TOKENS` | `8` | Token-bucket refill rate (tokens/sec) |
