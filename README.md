@@ -1,4 +1,4 @@
-# AuraGuardian – WordPress Plugin v1.1.0
+# AuraGuardian – WordPress Plugin v1.1.1
 
 ## Overview
 

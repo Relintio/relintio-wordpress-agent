@@ -2,7 +2,7 @@
 /**
  * Plugin Name: AuraGuardian
  * Description: AuraGuardian cloud security agent for WordPress.
- * Version: 1.1.0
+ * Version: 1.1.1
  * Author: AuraGuardian
  */
 
@@ -10,7 +10,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.1.0');
+define('UP_WP_PLUGIN_VERSION', '1.1.1');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
@@ -159,7 +159,7 @@ function up_render_diagnostics_page(): void
     $testPayload = json_encode([
         'license_key'   => $licenseKey,
         'domain'        => $domain,
-        'agent_version' => '2.2.0',
+        'agent_version' => UP_WP_PLUGIN_VERSION,
         'agent_kind'    => 'php-thin',
     ]);
 
