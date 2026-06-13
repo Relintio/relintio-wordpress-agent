@@ -141,7 +141,10 @@ if (! class_exists('AuraProtector')) {
                     $expectedMac = hash_hmac('sha256', $cached, $key);
                     if (hash_equals($expectedMac, $storedMac)) {
                         $data = @json_decode($cached, true);
-                        if (is_array($data)) return self::sanitizeRules($data);
+                        if (is_array($data)) {
+                            if (isset($data['_status'])) return [];
+                            return self::sanitizeRules($data);
+                        }
                     }
                     // HMAC mismatch — cache was tampered with, delete and re-fetch
                     @unlink($cacheFile);
@@ -167,7 +170,15 @@ if (! class_exists('AuraProtector')) {
 
             // Handle non-success statuses (expired, outdated, quota_exceeded)
             $status = $response['status'] ?? '';
-            if ($status === 'expired' || $status === 'outdated' || $status === 'quota_exceeded') return [];
+            if ($status === 'expired' || $status === 'outdated' || $status === 'quota_exceeded') {
+                if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+                $jsonRules = json_encode(['_status' => $status]);
+                @file_put_contents($cacheFile, $jsonRules, LOCK_EX);
+                @chmod($cacheFile, 0600);
+                @file_put_contents($cacheMac, hash_hmac('sha256', $jsonRules, $key), LOCK_EX);
+                @chmod($cacheMac, 0600);
+                return [];
+            }
 
             if (empty($response['payload']) || empty($response['encrypted'])) return [];
 
