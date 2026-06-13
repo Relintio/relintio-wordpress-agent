@@ -102,6 +102,12 @@ if (! class_exists('AuraProtector')) {
             $rules = self::loadRules($licenseKey, self::$apiUrl, $host);
             if (empty($rules)) return;
 
+            if (! empty($rules['bypass_paths'])) {
+                foreach ($rules['bypass_paths'] as $p) {
+                    if (self::pathMatches($path, $p)) return;
+                }
+            }
+
             self::$lastRules = $rules;
 
             // Fire heartbeat (throttled to every 5 minutes via file cache).
@@ -159,9 +165,9 @@ if (! class_exists('AuraProtector')) {
             $response = @json_decode($payload, true);
             if (! is_array($response)) return [];
 
-            // Handle non-success statuses (expired, outdated)
+            // Handle non-success statuses (expired, outdated, quota_exceeded)
             $status = $response['status'] ?? '';
-            if ($status === 'expired' || $status === 'outdated') return [];
+            if ($status === 'expired' || $status === 'outdated' || $status === 'quota_exceeded') return [];
 
             if (empty($response['payload']) || empty($response['encrypted'])) return [];
 
@@ -487,6 +493,24 @@ if (! class_exists('AuraProtector')) {
                 }
             }
 
+            // --- L6.5: Custom WAF Rules ---
+            $customWaf = $rules['custom_waf_rules'] ?? [];
+            if (is_array($customWaf) && ! empty($customWaf)) {
+                $wafResult = self::evaluateCustomWafRules($customWaf, $ctx, self::getAllHeaders());
+                if ($wafResult !== null) {
+                    $action = $wafResult['action'] ?? 'block';
+                    if ($action === 'block') {
+                        self::logEvent('BLOCK', 'Custom WAF: ' . $wafResult['type'], 'custom_waf', $ctx);
+                        self::block('Access denied', 'Custom WAF Rule', $rules);
+                    } elseif ($action === 'challenge') {
+                        self::logEvent('CHALLENGE', 'Custom WAF: ' . $wafResult['type'], 'custom_waf', $ctx);
+                        self::respondChallenge();
+                    } elseif ($action === 'log') {
+                        self::logEvent('ALLOW', 'Custom WAF (log-only): ' . $wafResult['type'], 'custom_waf_log', $ctx);
+                    }
+                }
+            }
+
             // --- L7: Sensitivity-adjusted thresholds ---
             // Instead of blanket-challenging all traffic, sensitivity
             // lowers the scoring thresholds so the engine is stricter.
@@ -696,6 +720,76 @@ if (! class_exists('AuraProtector')) {
             }
 
             return [max(0, min(100, $score)), $reasons];
+        }
+
+        private static function getAllHeaders(): array
+        {
+            if (function_exists('getallheaders')) {
+                $headers = getallheaders();
+                if ($headers !== false) {
+                    return $headers;
+                }
+            }
+            $headers = [];
+            foreach ($_SERVER as $name => $value) {
+                if (substr($name, 0, 5) === 'HTTP_') {
+                    $headers[str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', substr($name, 5)))))] = $value;
+                }
+            }
+            return $headers;
+        }
+
+        private static function evaluateCustomWafRules(array $wafRules, array $ctx, array $headers): ?array
+        {
+            foreach ($wafRules as $rule) {
+                if (!is_array($rule)) continue;
+                $type = $rule['type'] ?? '';
+                $value = $rule['value'] ?? '';
+                $action = $rule['action'] ?? 'block';
+                if ($type === '' || $value === '') continue;
+
+                if ($type === 'ip_block') {
+                    if (str_contains($value, '/')) {
+                        if (self::cidrMatch($ctx['ip'], $value)) return ['type' => $type, 'value' => $value, 'action' => $action];
+                    } elseif ($ctx['ip'] === $value) {
+                        return ['type' => $type, 'value' => $value, 'action' => $action];
+                    }
+                } elseif ($type === 'path_block') {
+                    $pattern = $value;
+                    if (!str_starts_with($pattern, '/') && !str_starts_with($pattern, '#') && !str_starts_with($pattern, '~')) {
+                        $pattern = '/' . preg_quote($pattern, '/') . '/i';
+                    }
+                    if (@preg_match($pattern, $ctx['path'])) {
+                        return ['type' => $type, 'value' => $value, 'action' => $action];
+                    }
+                } elseif ($type === 'header_match') {
+                    $colonIdx = strpos($value, ':');
+                    if ($colonIdx === false) {
+                        // Check if header exists
+                        $search = strtolower(trim($value));
+                        foreach ($headers as $k => $v) {
+                            if (strtolower($k) === $search) {
+                                return ['type' => $type, 'value' => $value, 'action' => $action];
+                            }
+                        }
+                    } else {
+                        $headerName = strtolower(trim(substr($value, 0, $colonIdx)));
+                        $headerVal = strtolower(trim(substr($value, $colonIdx + 1)));
+                        foreach ($headers as $k => $v) {
+                            if (strtolower($k) === $headerName) {
+                                if (str_contains(strtolower($v), $headerVal)) {
+                                    return ['type' => $type, 'value' => $value, 'action' => $action];
+                                }
+                            }
+                        }
+                    }
+                } elseif ($type === 'ua_block') {
+                    if ($ctx['ua'] !== '' && str_contains(strtolower($ctx['ua']), strtolower($value))) {
+                        return ['type' => $type, 'value' => $value, 'action' => $action];
+                    }
+                }
+            }
+            return null;
         }
 
         /**
