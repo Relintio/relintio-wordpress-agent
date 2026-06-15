@@ -346,7 +346,13 @@ if (! class_exists('AuraProtector')) {
             if (! empty($rules['seo_safety_enabled'])) {
                 // SEO safety ON: allow verified crawlers through
                 if (self::isVerifiedCrawler($ip, $ua)) {
-                    self::logEvent('ALLOW', 'SEO Safety', null, $ctx);
+                    self::logEvent('ALLOW', 'SEO Safety (' . self::crawlerLabel($ua) . ')', null, $ctx);
+                    return;
+                }
+                // Social preview bots (Slack, Discord, Telegram, WhatsApp) use cloud
+                // infra without consistent rDNS — allow by UA match when SEO is ON.
+                if (self::isKnownSocialPreviewBot($ua)) {
+                    self::logEvent('ALLOW', 'SEO Safety (' . self::crawlerLabel($ua) . ')', null, $ctx);
                     return;
                 }
             } else {
@@ -452,41 +458,44 @@ if (! class_exists('AuraProtector')) {
             }
 
             // --- L5: Banned ISPs/ASNs (via MaxMind org name from API) ---
-            $bannedIsps = $rules['banned_isps'] ?? [];
-            $bannedAsns = $rules['banned_asns'] ?? [];
-            $allBanned = array_merge(
-                is_array($bannedIsps) ? $bannedIsps : [],
-                is_array($bannedAsns) ? $bannedAsns : []
-            );
-            if (! empty($allBanned) && $org !== null && $org !== '') {
-                $orgLower = strtolower($org);
-                foreach ($allBanned as $needle) {
-                    $needle = strtolower(trim((string) $needle));
-                    if ($needle !== '' && str_contains($orgLower, $needle)) {
-                        self::logEvent('BLOCK', 'Banned ISP/ASN: ' . $org, 'banned_isp', $ctx);
-                        self::block('Access denied', 'Banned Network', $rules);
-                    }
-                }
-                // Also check rDNS as secondary signal
-                $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
-                if ($rdns && $rdns !== $ip) {
+            // Only enforce when VPN/Proxy Shield is enabled (matches compiled engine).
+            if (! empty($rules['block_vpn'])) {
+                $bannedIsps = $rules['banned_isps'] ?? [];
+                $bannedAsns = $rules['banned_asns'] ?? [];
+                $allBanned = array_merge(
+                    is_array($bannedIsps) ? $bannedIsps : [],
+                    is_array($bannedAsns) ? $bannedAsns : []
+                );
+                if (! empty($allBanned) && $org !== null && $org !== '') {
+                    $orgLower = strtolower($org);
                     foreach ($allBanned as $needle) {
                         $needle = strtolower(trim((string) $needle));
-                        if ($needle !== '' && str_contains($rdns, $needle)) {
-                            self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
+                        if ($needle !== '' && str_contains($orgLower, $needle)) {
+                            self::logEvent('BLOCK', 'Banned ISP/ASN: ' . $org, 'banned_isp', $ctx);
                             self::block('Access denied', 'Banned Network', $rules);
                         }
                     }
-                }
-            } elseif (! empty($allBanned)) {
-                // Fallback to rDNS only if API didn't return org
-                $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
-                if ($rdns && $rdns !== $ip) {
-                    foreach ($allBanned as $needle) {
-                        $needle = strtolower(trim((string) $needle));
-                        if ($needle !== '' && str_contains($rdns, $needle)) {
-                            self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
-                            self::block('Access denied', 'Banned Network', $rules);
+                    // Also check rDNS as secondary signal
+                    $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
+                    if ($rdns && $rdns !== $ip) {
+                        foreach ($allBanned as $needle) {
+                            $needle = strtolower(trim((string) $needle));
+                            if ($needle !== '' && str_contains($rdns, $needle)) {
+                                self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
+                                self::block('Access denied', 'Banned Network', $rules);
+                            }
+                        }
+                    }
+                } elseif (! empty($allBanned)) {
+                    // Fallback to rDNS only if API didn't return org
+                    $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
+                    if ($rdns && $rdns !== $ip) {
+                        foreach ($allBanned as $needle) {
+                            $needle = strtolower(trim((string) $needle));
+                            if ($needle !== '' && str_contains($rdns, $needle)) {
+                                self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
+                                self::block('Access denied', 'Banned Network', $rules);
+                            }
                         }
                     }
                 }
@@ -675,9 +684,48 @@ if (! class_exists('AuraProtector')) {
             return false;
         }
 
+        /**
+         * Social preview bots that use cloud infra without consistent rDNS.
+         * These only fetch page metadata (OG tags) for link unfurling — low risk.
+         * Allowed by UA match alone when SEO safety is enabled.
+         */
+        private static function isKnownSocialPreviewBot(string $ua): bool
+        {
+            $socialTokens = ['slackbot', 'slack-imgproxy', 'discordbot', 'telegrambot', 'whatsapp'];
+            foreach ($socialTokens as $t) {
+                if (str_contains($ua, $t)) return true;
+            }
+            return false;
+        }
+
+        /**
+         * Human-readable label for the detected crawler.
+         */
+        private static function crawlerLabel(string $ua): string
+        {
+            return match (true) {
+                str_contains($ua, 'googlebot') || str_contains($ua, 'adsbot-google') => 'Google',
+                str_contains($ua, 'bingbot') || str_contains($ua, 'msnbot') => 'Bing',
+                str_contains($ua, 'yandex') => 'Yandex',
+                str_contains($ua, 'baiduspider') => 'Baidu',
+                str_contains($ua, 'duckduckbot') => 'DuckDuckGo',
+                str_contains($ua, 'applebot') => 'Applebot',
+                str_contains($ua, 'facebookexternalhit') || str_contains($ua, 'facebookcatalog') || str_contains($ua, 'meta-externalagent') => 'Facebook',
+                str_contains($ua, 'twitterbot') => 'Twitter/X',
+                str_contains($ua, 'linkedinbot') => 'LinkedIn',
+                str_contains($ua, 'pinterest') => 'Pinterest',
+                str_contains($ua, 'slackbot') || str_contains($ua, 'slack-imgproxy') => 'Slack',
+                str_contains($ua, 'discordbot') => 'Discord',
+                str_contains($ua, 'telegrambot') => 'Telegram',
+                str_contains($ua, 'whatsapp') => 'WhatsApp',
+                default => 'SEO Crawler',
+            };
+        }
+
         // =======================================================
         // Additive scoring engine (ported from OG UltimateProtector)
         // =======================================================
+
 
         /**
          * Score the current request by stacking weighted signals.
