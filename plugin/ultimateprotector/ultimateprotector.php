@@ -300,6 +300,17 @@ function up_register_settings(): void
 
 add_action('admin_init', 'up_register_settings');
 
+/**
+ * Split a newline-delimited string into an array of non-empty trimmed patterns.
+ */
+function up_normalize_lines_to_patterns(string $raw): array
+{
+    if ($raw === '') {
+        return [];
+    }
+    return array_values(array_filter(array_map('trim', preg_split('/[\r\n]+/', $raw))));
+}
+
 function up_render_settings_page(): void
 {
     if (! current_user_can('manage_options')) {
@@ -315,20 +326,46 @@ function up_render_settings_page(): void
     $apiUrl = rtrim((string) UP_PLATFORM_API_URL, '/');
     $dashboardUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
     $docsUrl = rtrim($dashboardUrl, '/').'/docs/wordpress';
-    $shopifyDocsUrl = rtrim($dashboardUrl, '/').'/docs/shopify';
     $supportUrl = rtrim($dashboardUrl, '/').'/contact';
 
     $statusLabel = $enabled === 1 ? 'Active' : 'Disabled';
     $statusColor = $enabled === 1 ? '#00a32a' : '#d63638';
     $keyMasked = $licenseKey !== '' ? substr($licenseKey, 0, 8) . '••••••••' : '—';
 
+    // Read cached rules for security overview
+    $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheExists = file_exists($cacheFile);
+    $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) : 0;
+    $cachedRules = null;
+    if ($cacheExists) {
+        $raw = @file_get_contents($cacheFile);
+        if (is_string($raw)) {
+            $cachedRules = @json_decode($raw, true);
+        }
+    }
+
+    $geoCount = is_array($cachedRules['block_geo'] ?? null) ? count($cachedRules['block_geo']) : 0;
+    $ispCount = is_array($cachedRules['banned_isps'] ?? null) ? count($cachedRules['banned_isps']) : 0;
+    $uaCount = is_array($cachedRules['scanner_uas'] ?? null) ? count($cachedRules['scanner_uas']) : 0;
+    $sensitivity = $cachedRules['sensitivity'] ?? '—';
+    $challengeOn = !empty($cachedRules['challenge_enabled']);
+    $vpnShield = !empty($cachedRules['block_vpn']);
+    $seoSafety = !empty($cachedRules['seo_safety_enabled']);
+    $geoMode = $cachedRules['geo_mode'] ?? 'blacklist';
+    $obsidianOn = !empty($cachedRules['obsidian_active']);
+
+    $except = up_normalize_lines_to_patterns($exceptPaths);
+    $only = up_normalize_lines_to_patterns($onlyPaths);
+
     ?>
     <div class="wrap" id="up-admin">
 
         <style>
-            #up-admin { max-width: 860px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+            #up-admin { max-width: 920px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
             .up-header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
-            .up-header img { height: 32px; width: auto; }
+            .up-header img { height: 36px; width: auto; }
             .up-header h1 { font-size: 22px; font-weight: 700; margin: 0; }
             .up-header .up-ver { color: #999; font-size: 12px; font-weight: 400; margin-left: 6px; }
 
@@ -336,7 +373,7 @@ function up_render_settings_page(): void
             .up-tabs { display: flex; gap: 0; border-bottom: 2px solid #e0e0e0; margin-bottom: 0; }
             .up-tab { padding: 12px 20px; font-size: 13px; font-weight: 600; color: #666; cursor: pointer; border: none; background: none; border-bottom: 2px solid transparent; margin-bottom: -2px; transition: all 0.2s; }
             .up-tab:hover { color: #333; }
-            .up-tab.active { color: #1d2327; border-bottom-color: #6c3baa; }
+            .up-tab.active { color: #1d2327; border-bottom-color: #c49b17; }
 
             /* Panels */
             .up-panel { display: none; padding: 24px 0; }
@@ -344,14 +381,16 @@ function up_render_settings_page(): void
 
             /* Cards */
             .up-card { background: #fff; border: 1px solid #e0e0e0; border-radius: 10px; padding: 20px; margin-bottom: 16px; }
-            .up-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 700; color: #1d2327; }
+            .up-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 700; color: #1d2327; display: flex; align-items: center; gap: 8px; }
+            .up-card h3 .up-card-icon { font-size: 16px; }
 
             /* Status grid */
-            .up-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-            .up-stat { background: #f9f9f9; border-radius: 8px; padding: 16px; }
-            .up-stat-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #999; margin-bottom: 6px; }
-            .up-stat-value { font-size: 18px; font-weight: 700; color: #1d2327; }
-            .up-stat-value code { font-size: 13px; font-weight: 600; background: #f0f0f0; padding: 2px 8px; border-radius: 4px; }
+            .up-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+            .up-stat { background: #f9f9f9; border-radius: 8px; padding: 14px 16px; border: 1px solid #f0f0f0; }
+            .up-stat-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #999; margin-bottom: 5px; }
+            .up-stat-value { font-size: 17px; font-weight: 700; color: #1d2327; }
+            .up-stat-value code { font-size: 12px; font-weight: 600; background: #f0f0f0; padding: 2px 8px; border-radius: 4px; }
+            .up-stat-value .up-stat-sub { font-size: 11px; font-weight: 500; color: #999; margin-left: 4px; }
 
             /* Status badge */
             .up-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 700; }
@@ -359,8 +398,8 @@ function up_render_settings_page(): void
 
             /* Quick links */
             .up-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-            .up-links a { display: inline-flex; align-items: center; gap: 4px; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid #ddd; color: #555; transition: all 0.2s; }
-            .up-links a:hover { border-color: #6c3baa; color: #6c3baa; }
+            .up-links a { display: inline-flex; align-items: center; gap: 5px; padding: 7px 16px; border-radius: 6px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid #ddd; color: #555; transition: all 0.2s; }
+            .up-links a:hover { border-color: #c49b17; color: #c49b17; background: #fffdf5; }
 
             /* Form elements */
             .up-field { margin-bottom: 20px; }
@@ -369,18 +408,48 @@ function up_render_settings_page(): void
             .up-toggle { display: flex; align-items: center; gap: 10px; }
             .up-toggle input[type="checkbox"] { width: 18px; height: 18px; }
 
-            /* Connection test */
-            .up-conn-btn { background: #6c3baa; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; transition: 0.2s; }
-            .up-conn-btn:hover { background: #5a2e96; }
+            /* Buttons */
+            .up-conn-btn { background: #c49b17; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; transition: 0.2s; }
+            .up-conn-btn:hover { background: #a88314; }
             .up-conn-result { margin-top: 8px; font-size: 12px; font-weight: 600; }
+
+            /* Security overview */
+            .up-sec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+            .up-sec-item { background: #f9f9f9; border-radius: 8px; padding: 14px 16px; border: 1px solid #f0f0f0; display: flex; align-items: flex-start; gap: 10px; }
+            .up-sec-icon { font-size: 22px; line-height: 1; flex-shrink: 0; }
+            .up-sec-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #999; margin-bottom: 2px; }
+            .up-sec-val { font-size: 14px; font-weight: 700; color: #1d2327; }
+            .up-sec-active { color: #00a32a; }
+            .up-sec-off { color: #d63638; }
+            .up-sec-na { color: #999; }
+
+            /* Rule chips */
+            .up-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+            .up-chip { display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 10px; font-weight: 700; border: 1px solid #e0e0e0; color: #555; background: #fff; }
+            .up-chip-warn { border-color: #d63638; color: #d63638; background: #fce8e6; }
+            .up-chip-ok { border-color: #00a32a; color: #00a32a; background: #e6f4ea; }
+            .up-chip-info { border-color: #2271b1; color: #2271b1; background: #e8f0fe; }
+
+            /* Sync banner */
+            .up-sync-banner { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 12px; font-weight: 600; }
+            .up-sync-ok { background: #e6f4ea; color: #00a32a; border: 1px solid #b7dfbf; }
+            .up-sync-stale { background: #fcf0c5; color: #8a6d00; border: 1px solid #e0c860; }
+            .up-sync-empty { background: #fce8e6; color: #d63638; border: 1px solid #f1b1ad; }
 
             /* Help cards */
             .up-help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
             @media (max-width: 600px) { .up-help-grid { grid-template-columns: 1fr; } }
-            .up-help-card { background: #f9f9f9; border-radius: 8px; padding: 20px; text-align: center; }
+            .up-help-card { background: #f9f9f9; border-radius: 8px; padding: 20px; text-align: center; border: 1px solid #f0f0f0; transition: border-color 0.2s; }
+            .up-help-card:hover { border-color: #c49b17; }
             .up-help-card h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
             .up-help-card p { font-size: 12px; color: #888; margin: 0 0 12px; }
-            .up-help-card a { font-size: 12px; font-weight: 700; color: #6c3baa; text-decoration: none; }
+            .up-help-card a { font-size: 12px; font-weight: 700; color: #c49b17; text-decoration: none; }
+
+            /* Health checks */
+            .up-health-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+            .up-health-table td { padding: 8px 12px; border-bottom: 1px solid #f0f0f0; }
+            .up-health-table td:first-child { font-weight: 600; color: #1d2327; width: 180px; }
+            .up-health-table td:last-child { color: #555; }
         </style>
 
         <!-- Header -->
@@ -395,16 +464,29 @@ function up_render_settings_page(): void
 
         <!-- Tabs -->
         <div class="up-tabs" id="up-tabs">
-            <button class="up-tab active" data-panel="status">Status</button>
+            <button class="up-tab active" data-panel="status">Overview</button>
+            <button class="up-tab" data-panel="security">Security</button>
             <button class="up-tab" data-panel="cache">Cache</button>
             <button class="up-tab" data-panel="protection">Protection</button>
             <button class="up-tab" data-panel="paths">Path Rules</button>
             <button class="up-tab" data-panel="help">Help</button>
         </div>
 
-        <!-- STATUS PANEL -->
+        <!-- OVERVIEW PANEL -->
         <div class="up-panel active" id="up-panel-status">
+            <?php
+            // Sync status banner
+            if (!$cacheExists) {
+                echo '<div class="up-sync-banner up-sync-empty">⚠ No cached rules — the agent has not synced with the cloud yet. Enable protection and load a page to trigger the first sync.</div>';
+            } elseif ($cacheAge > 7200) {
+                echo '<div class="up-sync-banner up-sync-stale">⏳ Rules last synced ' . esc_html(human_time_diff(time() - $cacheAge)) . ' ago — this is older than expected. Consider purging the cache.</div>';
+            } else {
+                echo '<div class="up-sync-banner up-sync-ok">✓ Cloud rules synced ' . esc_html(human_time_diff(time() - $cacheAge)) . ' ago — protection is up to date.</div>';
+            }
+            ?>
+
             <div class="up-card">
+                <h3><span class="up-card-icon">📊</span> System Status</h3>
                 <div class="up-status-grid">
                     <div class="up-stat">
                         <div class="up-stat-label">Protection</div>
@@ -420,29 +502,218 @@ function up_render_settings_page(): void
                         <div class="up-stat-value"><code><?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></code></div>
                     </div>
                     <div class="up-stat">
-                        <div class="up-stat-label">License Key</div>
+                        <div class="up-stat-label">License</div>
                         <div class="up-stat-value"><code><?php echo esc_html($keyMasked); ?></code></div>
                     </div>
                     <div class="up-stat">
-                        <div class="up-stat-label">Login Protection</div>
-                        <div class="up-stat-value"><?php echo $protectLogin ? '✓ On' : '✗ Off'; ?></div>
+                        <div class="up-stat-label">Domain</div>
+                        <div class="up-stat-value" style="font-size:13px;"><?php echo esc_html($domain); ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Login Shield</div>
+                        <div class="up-stat-value"><?php echo $protectLogin ? '<span style="color:#00a32a">✓ On</span>' : '<span style="color:#999">✗ Off</span>'; ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Sensitivity</div>
+                        <div class="up-stat-value" style="text-transform:capitalize;"><?php echo esc_html($sensitivity); ?></div>
                     </div>
                 </div>
             </div>
 
             <div class="up-card">
-                <h3>Connection Test</h3>
-                <p class="description">Verify that your WordPress site can reach the AuraGuardian cloud.</p>
-                <button type="button" class="up-conn-btn" id="up-test-conn">Test Connection</button>
-                <div class="up-conn-result" id="up-conn-result"></div>
+                <h3><span class="up-card-icon">🔌</span> Connection Test</h3>
+                <p class="description">Verify that your WordPress site can reach the AuraGuardian cloud API.</p>
+                <div style="display:flex; align-items:center; gap:10px; margin-top:8px;">
+                    <button type="button" class="up-conn-btn" id="up-test-conn">Test Connection</button>
+                    <div class="up-conn-result" id="up-conn-result"></div>
+                </div>
             </div>
 
             <div class="up-card">
-                <h3>Quick Links</h3>
+                <h3><span class="up-card-icon">🔗</span> Quick Actions</h3>
                 <div class="up-links">
                     <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">🖥 Platform Console</a>
+                    <a href="<?php echo esc_url($dashboardUrl . '/dashboard'); ?>" target="_blank">📈 Analytics</a>
+                    <a href="<?php echo esc_url($dashboardUrl . '/settings?license_id='); ?>" target="_blank">⚙ Cloud Rules</a>
                     <a href="<?php echo esc_url($docsUrl); ?>" target="_blank">📖 WordPress Docs</a>
                     <a href="<?php echo esc_url($supportUrl); ?>" target="_blank">💬 Support</a>
+                </div>
+            </div>
+
+            <div class="up-card">
+                <h3><span class="up-card-icon">🏥</span> Health Checks</h3>
+                <table class="up-health-table">
+                    <tr><td>API Endpoint</td><td><code style="font-size:11px;"><?php echo esc_html($apiUrl); ?></code></td></tr>
+                    <tr><td>wp_remote_post</td><td><?php echo function_exists('wp_remote_post') ? '✅ Available' : '❌ Missing'; ?></td></tr>
+                    <tr><td>cURL Extension</td><td><?php echo function_exists('curl_init') ? '✅ Available' : '❌ Missing'; ?></td></tr>
+                    <tr><td>OpenSSL</td><td><?php echo function_exists('openssl_decrypt') ? '✅ Available' : '❌ Missing'; ?></td></tr>
+                    <tr><td>agent.php</td><td><?php echo file_exists(__DIR__ . '/agent.php') ? '✅ Present' : '❌ MISSING'; ?></td></tr>
+                    <tr><td>Excluded Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $except ?: ['(none)'])); ?></code></td></tr>
+                    <?php if (!empty($only)): ?>
+                    <tr><td>Only Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $only)); ?></code></td></tr>
+                    <?php endif; ?>
+                </table>
+            </div>
+        </div>
+
+        <!-- SECURITY PANEL -->
+        <div class="up-panel" id="up-panel-security">
+            <?php if (!$cachedRules): ?>
+                <div class="up-sync-banner up-sync-empty">⚠ No cached rules available. Enable protection and visit your site once to pull rules from the cloud.</div>
+            <?php else: ?>
+                <div class="up-card">
+                    <h3><span class="up-card-icon">🛡</span> Active Protection Rules</h3>
+                    <p class="description" style="margin-bottom:14px;">These rules are currently enforced by the agent, synced from your AuraGuardian cloud configuration.</p>
+
+                    <div class="up-sec-grid">
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">🌍</div>
+                            <div>
+                                <div class="up-sec-label">Geo-Firewall (<?php echo esc_html($geoMode); ?>)</div>
+                                <div class="up-sec-val <?php echo $geoCount > 0 ? 'up-sec-active' : 'up-sec-na'; ?>">
+                                    <?php echo $geoCount > 0 ? $geoCount . ' countries' : 'Not configured'; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">🤖</div>
+                            <div>
+                                <div class="up-sec-label">Challenge Verification</div>
+                                <div class="up-sec-val <?php echo $challengeOn ? 'up-sec-active' : 'up-sec-off'; ?>">
+                                    <?php echo $challengeOn ? '✓ Enabled' : '✗ Disabled'; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">🔒</div>
+                            <div>
+                                <div class="up-sec-label">VPN / Proxy Shield</div>
+                                <div class="up-sec-val <?php echo $vpnShield ? 'up-sec-active' : 'up-sec-off'; ?>">
+                                    <?php echo $vpnShield ? '✓ Active' : '✗ Off'; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">🔍</div>
+                            <div>
+                                <div class="up-sec-label">SEO Safety</div>
+                                <div class="up-sec-val <?php echo $seoSafety ? 'up-sec-active' : 'up-sec-off'; ?>">
+                                    <?php echo $seoSafety ? '✓ Crawlers Whitelisted' : '✗ Off'; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">🕵️</div>
+                            <div>
+                                <div class="up-sec-label">Obsidian JS</div>
+                                <div class="up-sec-val <?php echo $obsidianOn ? 'up-sec-active' : 'up-sec-na'; ?>">
+                                    <?php echo $obsidianOn ? '✓ Injected' : '— Inactive'; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="up-sec-item">
+                            <div class="up-sec-icon">⚡</div>
+                            <div>
+                                <div class="up-sec-label">Sensitivity</div>
+                                <div class="up-sec-val" style="text-transform:capitalize;"><?php echo esc_html($sensitivity); ?></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="up-card">
+                    <h3><span class="up-card-icon">📋</span> Rule Breakdown</h3>
+                    <div class="up-status-grid">
+                        <div class="up-stat">
+                            <div class="up-stat-label">Scanner User-Agents</div>
+                            <div class="up-stat-value"><?php echo intval($uaCount); ?><span class="up-stat-sub">patterns</span></div>
+                        </div>
+                        <div class="up-stat">
+                            <div class="up-stat-label">Banned ISPs</div>
+                            <div class="up-stat-value"><?php echo intval($ispCount); ?><span class="up-stat-sub">providers</span></div>
+                        </div>
+                        <div class="up-stat">
+                            <div class="up-stat-label">Geo <?php echo esc_html(ucfirst($geoMode)); ?></div>
+                            <div class="up-stat-value"><?php echo intval($geoCount); ?><span class="up-stat-sub">countries</span></div>
+                        </div>
+                        <div class="up-stat">
+                            <div class="up-stat-label">Rule Keys</div>
+                            <div class="up-stat-value"><?php echo count(array_keys($cachedRules)); ?><span class="up-stat-sub">total</span></div>
+                        </div>
+                    </div>
+
+                    <?php if ($geoCount > 0 && is_array($cachedRules['block_geo'])): ?>
+                    <div style="margin-top:12px;">
+                        <div class="up-stat-label">Geo-Blocked Countries</div>
+                        <div class="up-chips">
+                            <?php foreach ($cachedRules['block_geo'] as $cc): ?>
+                                <span class="up-chip up-chip-warn"><?php echo esc_html(strtoupper($cc)); ?></span>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
+                    <?php if ($ispCount > 0 && is_array($cachedRules['banned_isps'])): ?>
+                    <div style="margin-top:12px;">
+                        <div class="up-stat-label">Banned ISPs</div>
+                        <div class="up-chips">
+                            <?php foreach (array_slice($cachedRules['banned_isps'], 0, 20) as $isp): ?>
+                                <span class="up-chip up-chip-warn"><?php echo esc_html($isp); ?></span>
+                            <?php endforeach; ?>
+                            <?php if ($ispCount > 20): ?>
+                                <span class="up-chip">+<?php echo ($ispCount - 20); ?> more</span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+                </div>
+
+                <div class="up-card">
+                    <h3><span class="up-card-icon">🔑</span> All Cached Rule Keys</h3>
+                    <div class="up-chips">
+                        <?php foreach (array_keys($cachedRules) as $key): ?>
+                            <span class="up-chip up-chip-info"><?php echo esc_html($key); ?></span>
+                        <?php endforeach; ?>
+                    </div>
+                    <p class="description" style="margin-top:10px;">These keys are present in the locally cached rules file. Manage them from the <a href="<?php echo esc_url($dashboardUrl . '/settings'); ?>" target="_blank">AuraGuardian Console</a>.</p>
+                </div>
+            <?php endif; ?>
+        </div>
+
+        <!-- CACHE PANEL -->
+        <div class="up-panel" id="up-panel-cache">
+            <div class="up-card">
+                <h3><span class="up-card-icon">📦</span> Agent Cache</h3>
+                <p class="description" style="margin-bottom:12px;">The agent caches protection rules locally to reduce API calls. Purge the cache to force a fresh rule download on the next request.</p>
+                <div class="up-status-grid" style="margin-bottom:16px;">
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache Status</div>
+                        <div class="up-stat-value"><?php echo $cacheExists ? '<span style="color:#00a32a">✓ Cached</span>' : '<span style="color:#d63638">✗ Empty</span>'; ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache Age</div>
+                        <div class="up-stat-value"><?php echo $cacheExists ? esc_html(human_time_diff(time() - $cacheAge)) : '—'; ?></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Cache File</div>
+                        <div class="up-stat-value" style="font-size:10px;word-break:break-all;"><code><?php echo esc_html($cacheFile); ?></code></div>
+                    </div>
+                    <div class="up-stat">
+                        <div class="up-stat-label">Writable</div>
+                        <div class="up-stat-value"><?php
+                            if (is_dir($cacheDir) && is_writable($cacheDir)) {
+                                echo '<span style="color:#00a32a">✓ Yes</span>';
+                            } elseif (is_writable(sys_get_temp_dir())) {
+                                echo '<span style="color:#c49b17">⚠ Dir pending</span>';
+                            } else {
+                                echo '<span style="color:#d63638">✗ No</span>';
+                            }
+                        ?></div>
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <button type="button" class="up-conn-btn" id="up-purge-cache" style="background:#d63638;">🗑 Purge Agent Cache</button>
+                    <div class="up-conn-result" id="up-purge-result"></div>
                 </div>
             </div>
         </div>
@@ -453,7 +724,7 @@ function up_render_settings_page(): void
                 <?php settings_fields('ultimateprotector'); ?>
 
                 <div class="up-card">
-                    <h3>Protection Settings</h3>
+                    <h3><span class="up-card-icon">⚙</span> Protection Settings</h3>
 
                     <div class="up-field">
                         <div class="up-toggle">
@@ -494,13 +765,13 @@ function up_render_settings_page(): void
                 <input type="hidden" name="<?php echo esc_attr(UP_OPT_PROTECT_LOGIN); ?>" value="<?php echo esc_attr($protectLogin); ?>" />
 
                 <div class="up-card">
-                    <h3>Only Protect These Paths <span style="color:#999;font-weight:400;">(optional)</span></h3>
+                    <h3><span class="up-card-icon">🎯</span> Only Protect These Paths <span style="color:#999;font-weight:400;">(optional)</span></h3>
                     <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_ONLY_PATHS); ?>" placeholder="/checkout&#10;/account/*"><?php echo esc_textarea($onlyPaths); ?></textarea>
                     <p class="description">One per line. Supports prefix patterns ending with <code>*</code>. If empty, all frontend paths are protected.</p>
                 </div>
 
                 <div class="up-card">
-                    <h3>Excluded Paths <span style="color:#999;font-weight:400;">(recommended)</span></h3>
+                    <h3><span class="up-card-icon">🚫</span> Excluded Paths <span style="color:#999;font-weight:400;">(recommended)</span></h3>
                     <textarea class="large-text code" rows="6" name="<?php echo esc_attr(UP_OPT_EXCEPT_PATHS); ?>"><?php echo esc_textarea($exceptPaths); ?></textarea>
                     <p class="description">Default excludes admin, REST API, and cron to prevent break risk. Modify with care.</p>
                 </div>
@@ -512,7 +783,7 @@ function up_render_settings_page(): void
         <!-- HELP PANEL -->
         <div class="up-panel" id="up-panel-help">
             <div class="up-card">
-                <h3>Getting Started</h3>
+                <h3><span class="up-card-icon">🚀</span> Getting Started</h3>
                 <ol style="font-size:13px; color:#555; line-height:1.8;">
                     <li>Ensure your <strong>API Key</strong> is set in the Protection tab.</li>
                     <li>Enable protection and save. The agent starts intercepting requests immediately.</li>
@@ -546,38 +817,6 @@ function up_render_settings_page(): void
                     <p>If the cloud is unreachable, your site operates normally.</p>
                     <span style="font-size:12px;color:#999;">Zero downtime risk</span>
                 </div>
-            </div>
-        </div>
-
-        <!-- CACHE PANEL -->
-        <div class="up-panel" id="up-panel-cache">
-            <div class="up-card">
-                <h3>Agent Cache</h3>
-                <p class="description" style="margin-bottom:12px;">The agent caches protection rules locally to reduce API calls. Purge the cache to force a fresh rule download.</p>
-                <?php
-                $licKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
-                $dom = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-                $cDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
-                $cFile = $cDir . DIRECTORY_SEPARATOR . md5($licKey . $dom) . '.dat';
-                $cacheExists = file_exists($cFile);
-                $cacheAge = $cacheExists ? (time() - filemtime($cFile)) : 0;
-                ?>
-                <div class="up-status-grid" style="margin-bottom:16px;">
-                    <div class="up-stat">
-                        <div class="up-stat-label">Cache Status</div>
-                        <div class="up-stat-value"><?php echo $cacheExists ? '✓ Cached' : '✗ Empty'; ?></div>
-                    </div>
-                    <div class="up-stat">
-                        <div class="up-stat-label">Cache Age</div>
-                        <div class="up-stat-value"><?php echo $cacheExists ? $cacheAge . 's' : '—'; ?></div>
-                    </div>
-                    <div class="up-stat">
-                        <div class="up-stat-label">Cache Dir</div>
-                        <div class="up-stat-value" style="font-size:11px;"><code><?php echo esc_html($cDir); ?></code></div>
-                    </div>
-                </div>
-                <button type="button" class="up-conn-btn" id="up-purge-cache" style="background:#d63638;">🗑 Purge Agent Cache</button>
-                <div class="up-conn-result" id="up-purge-result"></div>
             </div>
         </div>
 
