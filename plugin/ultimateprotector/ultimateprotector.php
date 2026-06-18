@@ -300,16 +300,7 @@ function up_register_settings(): void
 
 add_action('admin_init', 'up_register_settings');
 
-/**
- * Split a newline-delimited string into an array of non-empty trimmed patterns.
- */
-function up_normalize_lines_to_patterns(string $raw): array
-{
-    if ($raw === '') {
-        return [];
-    }
-    return array_values(array_filter(array_map('trim', preg_split('/[\r\n]+/', $raw))));
-}
+
 
 function up_render_settings_page(): void
 {
