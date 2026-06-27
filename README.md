@@ -1,10 +1,10 @@
-# AuraGuardian – WordPress Plugin v1.1.2
+# Relintio – WordPress Plugin v1.1.2
 
 > **Note on Features & Quotas**: Advanced features (like Bot Challenge and Custom Shield Pages) are tied to your subscription plan. If you exceed your monthly API quota, the agent will operate in a degraded mode (basic protection) before ultimately failing-open to prevent locking you out of your own site. All configuration rules are centrally managed via the dashboard.
 
 ## Overview
 
-The AuraGuardian WordPress plugin integrates a full in-process WAF into any WordPress/WooCommerce site. It runs as a `mu-plugin` or standard plugin, intercepting every request before WordPress initializes.
+The Relintio WordPress plugin integrates a full in-process WAF into any WordPress/WooCommerce site. It runs as a `mu-plugin` or standard plugin, intercepting every request before WordPress initializes.
 
 ## Risk-Scoring Engine
 
@@ -35,7 +35,7 @@ Every request is evaluated by an **additive 0–100 risk-scoring engine**. Signa
 1. Go to **Console → Deployment → WordPress**
 2. Download the `.zip` plugin bundle
 3. In WordPress admin: **Plugins → Add New → Upload Plugin**
-4. Activate and enter your license key under **Settings → AuraGuardian**
+4. Activate and enter your license key under **Settings → Relintio**
 
 ### Method 2: MU-Plugin (Earliest Boot)
 
@@ -58,8 +58,8 @@ require_once ABSPATH . 'wp-content/plugins/ultimateprotector/ultimateprotector.p
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `UP_LICENSE_KEY` | — | License key from AuraGuardian console |
-| `UP_API_URL` | `https://auraguardian.co/api` | API endpoint |
+| `UP_LICENSE_KEY` | — | License key from Relintio console |
+| `UP_API_URL` | `https://relintio.com/api` | API endpoint |
 | `UP_MODE` | `enforce` | `observe` (log only) or `enforce` |
 | `UP_LOG_ALLOWED` | `false` | Log ALLOW-tier requests |
 | `UP_RATE_TOKENS` | `8` | Token-bucket refill rate (tokens/sec) |
@@ -75,7 +75,7 @@ When enabled in the dashboard, verified Googlebot and Bingbot crawlers bypass th
 
 ## Fail-Open Guarantee
 
-If the AuraGuardian API is unreachable, the plugin silently passes all traffic. Your site is never blocked due to connectivity issues.
+If the Relintio API is unreachable, the plugin silently passes all traffic. Your site is never blocked due to connectivity issues.
 
 ## Uninstallation
 

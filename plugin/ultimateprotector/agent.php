@@ -1,18 +1,18 @@
 <?php
 /**
- * AuraGuardian Protection Agent (PHP)
+ * Relintio Protection Agent (PHP)
  *
- * Thin-client agent that connects to the AuraGuardian API, retrieves
+ * Thin-client agent that connects to the Relintio API, retrieves
  * your encrypted protection ruleset, and enforces it at the edge.
  *
- * @package  AuraGuardian
+ * @package  Relintio
  * @version  2.0.0
- * @link     https://auraguardian.co/docs
- * @license  Proprietary — see https://auraguardian.co/legal/terms
+ * @link     https://relintio.com/docs
+ * @license  Proprietary — see https://relintio.com/legal/terms
  */
 
-if (! class_exists('AuraProtector')) {
-    class AuraProtector
+if (! class_exists('RelintioAgent')) {
+    class RelintioAgent
     {
         private const VERSION       = '2.8.0';
         private const CACHE_TTL     = 60;
@@ -40,10 +40,10 @@ if (! class_exists('AuraProtector')) {
         private const DECOY_HTML = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Scheduled Maintenance</title><style>body{background:#0a0a0a;color:#aaa;font-family:system-ui;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}.box{text-align:center;max-width:480px}h1{font-size:1.5rem;color:#fff;margin:0 0 1rem}p{color:#666;font-size:.875rem}</style></head><body><div class="box"><h1>Scheduled Maintenance</h1><p>We are currently performing scheduled maintenance. Please try again later.</p><p style="color:#444;font-size:.75rem;margin-top:2rem">ETA: ~15 minutes</p></div></body></html>';
 
         /**
-         * Branded block page HTML — premium AuraGuardian design.
+         * Branded block page HTML — premium Relintio design.
          * Placeholders: {{IP}}, {{REASON}}, {{RAY_ID}}, {{TIME}}
          */
-        private const BRANDED_BLOCK_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Denied — AuraGuardian</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:#08080c;color:#d4d4d8;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}.bg{position:fixed;inset:0;z-index:0}.bg::before{content:"";position:absolute;top:-50%;left:-50%;width:200%;height:200%;background:radial-gradient(ellipse at 30% 20%,rgba(99,102,241,.08) 0%,transparent 60%),radial-gradient(ellipse at 70% 80%,rgba(244,63,94,.06) 0%,transparent 60%);animation:drift 20s ease-in-out infinite alternate}@keyframes drift{0%{transform:translate(0,0) rotate(0deg)}100%{transform:translate(30px,-20px) rotate(2deg)}}.card{position:relative;z-index:1;max-width:520px;width:90%;background:rgba(15,15,20,.85);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:48px 40px;text-align:center;backdrop-filter:blur(40px);-webkit-backdrop-filter:blur(40px);box-shadow:0 25px 50px -12px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05)}.shield{width:64px;height:64px;margin:0 auto 24px;position:relative}.shield svg{width:100%;height:100%;filter:drop-shadow(0 0 20px rgba(99,102,241,.3))}.shield::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:conic-gradient(from 0deg,transparent 0%,rgba(99,102,241,.4) 25%,transparent 50%,rgba(244,63,94,.4) 75%,transparent 100%);animation:spin 3s linear infinite;mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px))}@keyframes spin{to{transform:rotate(360deg)}}h1{font-size:24px;font-weight:700;color:#fff;margin-bottom:8px;letter-spacing:-.02em}.subtitle{font-size:15px;color:#71717a;line-height:1.5;margin-bottom:32px}.meta{background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:16px 20px;text-align:left;font-family:"SF Mono","Cascadia Code","Fira Code",monospace;font-size:12px;color:#52525b}.meta .row{display:flex;justify-content:space-between;padding:4px 0}.meta .row+.row{border-top:1px solid rgba(255,255,255,.04)}.meta .label{color:#71717a}.meta .value{color:#a1a1aa;text-align:right;max-width:60%;word-break:break-all}.footer{margin-top:32px;font-size:11px;color:#3f3f46}.footer a{color:#6366f1;text-decoration:none;font-weight:500}.footer a:hover{text-decoration:underline}@media(max-width:480px){.card{padding:32px 24px}h1{font-size:20px}}</style></head><body><div class="bg"></div><div class="card"><div class="shield"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" fill="url(#g)" opacity=".15"/><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" stroke="url(#g)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="g" x1="3" y1="2" x2="21" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#f43f5e"/></linearGradient></defs></svg></div><h1>Access Denied</h1><p class="subtitle">This request has been blocked by the site&#39;s security system.</p><div class="meta"><div class="row"><span class="label">Ray ID</span><span class="value">{{RAY_ID}}</span></div><div class="row"><span class="label">Your IP</span><span class="value">{{IP}}</span></div><div class="row"><span class="label">Reason</span><span class="value">{{REASON}}</span></div><div class="row"><span class="label">Time</span><span class="value">{{TIME}}</span></div></div><p class="footer">Protected by <a href="https://auraguardian.co" target="_blank" rel="noopener">AuraGuardian</a></p></div></body></html>';
+        private const BRANDED_BLOCK_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Denied — Relintio</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:#08080c;color:#d4d4d8;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}.bg{position:fixed;inset:0;z-index:0}.bg::before{content:"";position:absolute;top:-50%;left:-50%;width:200%;height:200%;background:radial-gradient(ellipse at 30% 20%,rgba(99,102,241,.08) 0%,transparent 60%),radial-gradient(ellipse at 70% 80%,rgba(244,63,94,.06) 0%,transparent 60%);animation:drift 20s ease-in-out infinite alternate}@keyframes drift{0%{transform:translate(0,0) rotate(0deg)}100%{transform:translate(30px,-20px) rotate(2deg)}}.card{position:relative;z-index:1;max-width:520px;width:90%;background:rgba(15,15,20,.85);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:48px 40px;text-align:center;backdrop-filter:blur(40px);-webkit-backdrop-filter:blur(40px);box-shadow:0 25px 50px -12px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05)}.shield{width:64px;height:64px;margin:0 auto 24px;position:relative}.shield svg{width:100%;height:100%;filter:drop-shadow(0 0 20px rgba(99,102,241,.3))}.shield::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:conic-gradient(from 0deg,transparent 0%,rgba(99,102,241,.4) 25%,transparent 50%,rgba(244,63,94,.4) 75%,transparent 100%);animation:spin 3s linear infinite;mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px))}@keyframes spin{to{transform:rotate(360deg)}}h1{font-size:24px;font-weight:700;color:#fff;margin-bottom:8px;letter-spacing:-.02em}.subtitle{font-size:15px;color:#71717a;line-height:1.5;margin-bottom:32px}.meta{background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:16px 20px;text-align:left;font-family:"SF Mono","Cascadia Code","Fira Code",monospace;font-size:12px;color:#52525b}.meta .row{display:flex;justify-content:space-between;padding:4px 0}.meta .row+.row{border-top:1px solid rgba(255,255,255,.04)}.meta .label{color:#71717a}.meta .value{color:#a1a1aa;text-align:right;max-width:60%;word-break:break-all}.footer{margin-top:32px;font-size:11px;color:#3f3f46}.footer a{color:#6366f1;text-decoration:none;font-weight:500}.footer a:hover{text-decoration:underline}@media(max-width:480px){.card{padding:32px 24px}h1{font-size:20px}}</style></head><body><div class="bg"></div><div class="card"><div class="shield"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" fill="url(#g)" opacity=".15"/><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z" stroke="url(#g)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="g" x1="3" y1="2" x2="21" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#f43f5e"/></linearGradient></defs></svg></div><h1>Access Denied</h1><p class="subtitle">This request has been blocked by the site&#39;s security system.</p><div class="meta"><div class="row"><span class="label">Ray ID</span><span class="value">{{RAY_ID}}</span></div><div class="row"><span class="label">Your IP</span><span class="value">{{IP}}</span></div><div class="row"><span class="label">Reason</span><span class="value">{{REASON}}</span></div><div class="row"><span class="label">Time</span><span class="value">{{TIME}}</span></div></div><p class="footer">Protected by <a href="https://relintio.com" target="_blank" rel="noopener">Relintio</a></p></div></body></html>';
 
         private const SEO_HOSTS = [
             'googlebot.com', 'google.com', 'search.msn.com',
@@ -67,7 +67,7 @@ if (! class_exists('AuraProtector')) {
         /**
          * Initialize protection for the current request.
          *
-         * @param  string               $licenseKey  Your AuraGuardian license key
+         * @param  string               $licenseKey  Your Relintio license key
          * @param  array<string,mixed>   $options     Optional: 'only_paths', 'except_paths', 'api_url'
          */
         public static function protect(string $licenseKey, array $options = []): void
@@ -1203,7 +1203,7 @@ if (! class_exists('AuraProtector')) {
         }
 
         /**
-         * Render the branded AuraGuardian block page.
+         * Render the branded Relintio block page.
          */
         private static function renderBrandedBlock(string $reason): string
         {
@@ -1285,7 +1285,7 @@ if (! class_exists('AuraProtector')) {
         }
 
         /**
-         * Resolve IP intelligence (country + ISP/org) via the AuraGuardian API.
+         * Resolve IP intelligence (country + ISP/org) via the Relintio API.
          * Uses MaxMind on the server side. Results cached to disk for 24 hours.
          *
          * @return array{country:?string, org:?string}|null

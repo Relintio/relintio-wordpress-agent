@@ -1,9 +1,9 @@
 <?php
 /**
- * Plugin Name: AuraGuardian
- * Description: AuraGuardian cloud security agent for WordPress.
+ * Plugin Name: Relintio
+ * Description: Relintio cloud security agent for WordPress.
  * Version: 1.1.2
- * Author: AuraGuardian
+ * Author: Relintio
  */
 
 if (! defined('ABSPATH')) {
@@ -73,8 +73,8 @@ function up_admin_menu(): void
 {
     // Top-level menu so it isn't hidden under Settings.
     add_menu_page(
-        'AuraGuardian',
-        'AuraGuardian',
+        'Relintio',
+        'Relintio',
         'manage_options',
         'ultimateprotector',
         'up_render_settings_page',
@@ -119,7 +119,7 @@ function up_render_diagnostics_page(): void
         $except = up_default_except_paths();
     }
 
-    echo '<div class="wrap"><h1>AuraGuardian — Diagnostics</h1>';
+    echo '<div class="wrap"><h1>Relintio — Diagnostics</h1>';
     echo '<table class="widefat" style="max-width:720px">';
     echo '<tbody>';
 
@@ -448,9 +448,9 @@ function up_render_settings_page(): void
             <?php
             $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
             if (is_readable($iconPath)): ?>
-                <img src="<?php echo esc_url(plugins_url('assets/auraguard-wp.svg', __FILE__)); ?>" alt="AuraGuardian">
+                <img src="<?php echo esc_url(plugins_url('assets/auraguard-wp.svg', __FILE__)); ?>" alt="Relintio">
             <?php endif; ?>
-            <h1>AuraGuardian <span class="up-ver">v<?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></span></h1>
+            <h1>Relintio <span class="up-ver">v<?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></span></h1>
         </div>
 
         <!-- Tabs -->
@@ -513,7 +513,7 @@ function up_render_settings_page(): void
 
             <div class="up-card">
                 <h3><span class="up-card-icon">🔌</span> Connection Test</h3>
-                <p class="description">Verify that your WordPress site can reach the AuraGuardian cloud API.</p>
+                <p class="description">Verify that your WordPress site can reach the Relintio cloud API.</p>
                 <div style="display:flex; align-items:center; gap:10px; margin-top:8px;">
                     <button type="button" class="up-conn-btn" id="up-test-conn">Test Connection</button>
                     <div class="up-conn-result" id="up-conn-result"></div>
@@ -554,7 +554,7 @@ function up_render_settings_page(): void
             <?php else: ?>
                 <div class="up-card">
                     <h3><span class="up-card-icon">🛡</span> Active Protection Rules</h3>
-                    <p class="description" style="margin-bottom:14px;">These rules are currently enforced by the agent, synced from your AuraGuardian cloud configuration.</p>
+                    <p class="description" style="margin-bottom:14px;">These rules are currently enforced by the agent, synced from your Relintio cloud configuration.</p>
 
                     <div class="up-sec-grid">
                         <div class="up-sec-item">
@@ -666,7 +666,7 @@ function up_render_settings_page(): void
                             <span class="up-chip up-chip-info"><?php echo esc_html($key); ?></span>
                         <?php endforeach; ?>
                     </div>
-                    <p class="description" style="margin-top:10px;">These keys are present in the locally cached rules file. Manage them from the <a href="<?php echo esc_url($dashboardUrl . '/settings'); ?>" target="_blank">AuraGuardian Console</a>.</p>
+                    <p class="description" style="margin-top:10px;">These keys are present in the locally cached rules file. Manage them from the <a href="<?php echo esc_url($dashboardUrl . '/settings'); ?>" target="_blank">Relintio Console</a>.</p>
                 </div>
             <?php endif; ?>
         </div>
@@ -721,7 +721,7 @@ function up_render_settings_page(): void
                         <div class="up-toggle">
                             <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="0" />
                             <input type="checkbox" id="up-enabled" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="1" <?php checked(1, $enabled); ?> />
-                            <label for="up-enabled" style="margin-bottom:0;">Enable AuraGuardian Protection</label>
+                            <label for="up-enabled" style="margin-bottom:0;">Enable Relintio Protection</label>
                         </div>
                         <p class="description">When enabled, the agent intercepts frontend requests and verifies them against the cloud.</p>
                     </div>
@@ -729,7 +729,7 @@ function up_render_settings_page(): void
                     <div class="up-field">
                         <label for="up-license">API Key (License Key)</label>
                         <input type="password" autocomplete="off" class="regular-text" id="up-license" name="<?php echo esc_attr(UP_OPT_LICENSE_KEY); ?>" value="<?php echo esc_attr($licenseKey); ?>" />
-                        <p class="description">Your license key from the AuraGuardian dashboard. Keep this server-side only.</p>
+                        <p class="description">Your license key from the Relintio dashboard. Keep this server-side only.</p>
                     </div>
 
                     <div class="up-field">
@@ -778,7 +778,7 @@ function up_render_settings_page(): void
                 <ol style="font-size:13px; color:#555; line-height:1.8;">
                     <li>Ensure your <strong>API Key</strong> is set in the Protection tab.</li>
                     <li>Enable protection and save. The agent starts intercepting requests immediately.</li>
-                    <li>Monitor events in the <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">AuraGuardian Console</a>.</li>
+                    <li>Monitor events in the <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">Relintio Console</a>.</li>
                     <li>Start in <code>observe</code> mode (from the console), then switch to <code>enforce</code> once satisfied.</li>
                 </ol>
             </div>
@@ -793,7 +793,7 @@ function up_render_settings_page(): void
                 <div class="up-help-card">
                     <div style="font-size:28px;">💬</div>
                     <h4>Support</h4>
-                    <p>Contact the AuraGuardian team directly.</p>
+                    <p>Contact the Relintio team directly.</p>
                     <a href="<?php echo esc_url($supportUrl); ?>" target="_blank">Get Help →</a>
                 </div>
                 <div class="up-help-card">
@@ -834,7 +834,7 @@ function up_render_settings_page(): void
                     fetch('<?php echo esc_js($apiUrl); ?>/health', { method: 'GET', mode: 'cors' })
                         .then(function(r) {
                             if (r.ok) {
-                                result.textContent = '✓ Connected to AuraGuardian cloud.';
+                                result.textContent = '✓ Connected to Relintio cloud.';
                                 result.style.color = '#00a32a';
                             } else {
                                 result.textContent = '✗ Cloud responded with status ' + r.status;
@@ -842,7 +842,7 @@ function up_render_settings_page(): void
                             }
                         })
                         .catch(function() {
-                            result.textContent = '✗ Cannot reach AuraGuardian cloud. Check your server\'s outbound connections.';
+                            result.textContent = '✗ Cannot reach Relintio cloud. Check your server\'s outbound connections.';
                             result.style.color = '#d63638';
                         });
                 });
@@ -938,7 +938,7 @@ function up_boot_protection(): void
         $options['only_paths'] = $only;
     }
 
-    AuraProtector::protect($licenseKey, $options);
+    RelintioAgent::protect($licenseKey, $options);
 
     // WordPress-native non-blocking heartbeat (5-minute throttle via transient).
     // Uses wp_remote_post with 'blocking' => false — fire-and-forget, never delays page rendering.
@@ -962,12 +962,12 @@ function up_boot_protection(): void
     // WordPress-specific: inject Obsidian payload via wp_footer as a reliable
     // fallback. The PHP agent's ob_start approach can be bypassed by caching
     // plugins that apply gzip before the buffer callback fires.
-    if (class_exists('AuraProtector') && method_exists('AuraProtector', 'getLastRules')) {
-        $rules = AuraProtector::getLastRules();
+    if (class_exists('RelintioAgent') && method_exists('RelintioAgent', 'getLastRules')) {
+        $rules = RelintioAgent::getLastRules();
         if (! empty($rules['obsidian_active'])) {
             add_action('wp_footer', static function () use ($rules): void {
-                if (method_exists('AuraProtector', 'buildObsidianInjection')) {
-                    $injection = AuraProtector::buildObsidianInjection($rules);
+                if (method_exists('RelintioAgent', 'buildObsidianInjection')) {
+                    $injection = RelintioAgent::buildObsidianInjection($rules);
                     if ($injection !== '') {
                         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
                         echo $injection;
@@ -1066,15 +1066,15 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     $statusText = $enabled ? 'Active' : 'Off';
 
     $bar->add_node([
-        'id'    => 'auraguardian',
-        'title' => $statusIcon . ' AuraGuardian <span style="font-size:10px;opacity:0.6;margin-left:4px;">' . $statusText . '</span>',
+        'id'    => 'relintio',
+        'title' => $statusIcon . ' Relintio <span style="font-size:10px;opacity:0.6;margin-left:4px;">' . $statusText . '</span>',
         'href'  => admin_url('admin.php?page=ultimateprotector'),
-        'meta'  => ['class' => 'auraguardian-bar'],
+        'meta'  => ['class' => 'relintio-bar'],
     ]);
 
     $bar->add_node([
-        'id'     => 'auraguardian-purge',
-        'parent' => 'auraguardian',
+        'id'     => 'relintio-purge',
+        'parent' => 'relintio',
         'title'  => '🗑 Purge Cache',
         'href'   => '#',
         'meta'   => [
@@ -1083,15 +1083,15 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     ]);
 
     $bar->add_node([
-        'id'     => 'auraguardian-settings',
-        'parent' => 'auraguardian',
+        'id'     => 'relintio-settings',
+        'parent' => 'relintio',
         'title'  => '⚙ Settings',
         'href'   => admin_url('admin.php?page=ultimateprotector'),
     ]);
 
     $bar->add_node([
-        'id'     => 'auraguardian-diag',
-        'parent' => 'auraguardian',
+        'id'     => 'relintio-diag',
+        'parent' => 'relintio',
         'title'  => '🔍 Diagnostics',
         'href'   => admin_url('admin.php?page=ultimateprotector-diagnostics'),
     ]);
@@ -1099,8 +1099,8 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     $apiUrl = UP_PLATFORM_API_URL;
     $dashUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
     $bar->add_node([
-        'id'     => 'auraguardian-console',
-        'parent' => 'auraguardian',
+        'id'     => 'relintio-console',
+        'parent' => 'relintio',
         'title'  => '🖥 Platform Console',
         'href'   => $dashUrl,
         'meta'   => ['target' => '_blank'],
@@ -1114,8 +1114,8 @@ add_action('admin_bar_menu', 'up_admin_bar_menu', 80);
 function up_dashboard_widget(): void
 {
     wp_add_dashboard_widget(
-        'auraguardian_dashboard',
-        '🛡 AuraGuardian',
+        'relintio_dashboard',
+        '🛡 Relintio',
         'up_render_dashboard_widget'
     );
 }
@@ -1172,7 +1172,7 @@ function up_render_dashboard_widget(): void
             <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/pricing'); ?>" target="_blank">💰 Pricing</a>
         </div>
         <div class="up-dw-footer">
-            <a href="https://auraguardian.co" target="_blank" rel="noopener">Powered by AuraGuardian — Cloud Security for WordPress</a>
+            <a href="https://relintio.com" target="_blank" rel="noopener">Powered by Relintio — Cloud Security for WordPress</a>
         </div>
     </div>
     <?php
