@@ -268,7 +268,7 @@ function up_render_diagnostics_page(): void
 
 function up_admin_menu_icon(): string
 {
-    $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
+    $iconPath = plugin_dir_path(__FILE__).'assets/relintio-wp.svg';
     if (is_readable($iconPath)) {
         $svg = file_get_contents($iconPath);
         if (is_string($svg) && $svg !== '') {
@@ -446,9 +446,9 @@ function up_render_settings_page(): void
         <!-- Header -->
         <div class="up-header">
             <?php
-            $iconPath = plugin_dir_path(__FILE__).'assets/auraguard-wp.svg';
+            $iconPath = plugin_dir_path(__FILE__).'assets/relintio-wp.svg';
             if (is_readable($iconPath)): ?>
-                <img src="<?php echo esc_url(plugins_url('assets/auraguard-wp.svg', __FILE__)); ?>" alt="Relintio">
+                <img src="<?php echo esc_url(plugins_url('assets/relintio-wp.svg', __FILE__)); ?>" alt="Relintio">
             <?php endif; ?>
             <h1>Relintio <span class="up-ver">v<?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></span></h1>
         </div>

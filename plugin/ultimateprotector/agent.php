@@ -300,7 +300,7 @@ if (! class_exists('RelintioAgent')) {
             // --- Passport check (challenge flow) ---
             $passportValue = hash('sha256', 'verified' . self::$licenseKey);
             if (
-                (isset($_COOKIE['aura_passport']) && $_COOKIE['aura_passport'] === $passportValue)
+                (isset($_COOKIE['relintio_passport']) && $_COOKIE['relintio_passport'] === $passportValue)
                 || (isset($_COOKIE['up_passport']) && $_COOKIE['up_passport'] === $passportValue)
             ) {
                 // Passed challenge — allow through
@@ -308,7 +308,7 @@ if (! class_exists('RelintioAgent')) {
                 return;
             }
 
-            // --- Token exchange (up_token → aura_passport cookie) ---
+            // --- Token exchange (up_token → relintio_passport cookie) ---
             $getParams = [];
             parse_str($_SERVER['QUERY_STRING'] ?? '', $getParams);
             if (isset($getParams['up_token'])) {
@@ -320,7 +320,7 @@ if (! class_exists('RelintioAgent')) {
                         if (hash_equals($calcSig, $sig)) {
                             $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
                                 || ($_SERVER['SERVER_PORT'] ?? null) == 443;
-                            setcookie('aura_passport', $passportValue, [
+                            setcookie('relintio_passport', $passportValue, [
                                 'expires' => time() + 86400 * 7, 'path' => '/',
                                 'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax',
                             ]);
