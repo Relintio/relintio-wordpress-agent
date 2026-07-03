@@ -76,7 +76,7 @@ function up_admin_menu(): void
         'Relintio',
         'Relintio',
         'manage_options',
-        'ultimateprotector',
+        'relintio-agent',
         'up_render_settings_page',
         up_admin_menu_icon(),
         56
@@ -84,20 +84,20 @@ function up_admin_menu(): void
 
     // Ensure there is always a visible “Settings” submenu too.
     add_submenu_page(
-        'ultimateprotector',
+        'relintio-agent',
         'Settings',
         'Settings',
         'manage_options',
-        'ultimateprotector',
+        'relintio-agent',
         'up_render_settings_page'
     );
 
     add_submenu_page(
-        'ultimateprotector',
+        'relintio-agent',
         'Diagnostics',
         'Diagnostics',
         'manage_options',
-        'ultimateprotector-diagnostics',
+        'relintio-agent-diagnostics',
         'up_render_diagnostics_page'
     );
 }
@@ -282,7 +282,7 @@ function up_admin_menu_icon(): string
 
 function up_plugin_action_links(array $links): array
 {
-    $settingsUrl = admin_url('admin.php?page=ultimateprotector');
+    $settingsUrl = admin_url('admin.php?page=relintio-agent');
     array_unshift($links, '<a href="' . esc_url($settingsUrl) . '">' . esc_html__('Settings') . '</a>');
     return $links;
 }
@@ -291,11 +291,11 @@ add_filter('plugin_action_links_' . plugin_basename(__FILE__), 'up_plugin_action
 
 function up_register_settings(): void
 {
-    register_setting('ultimateprotector', UP_OPT_ENABLED, ['type' => 'integer', 'sanitize_callback' => 'absint']);
-    register_setting('ultimateprotector', UP_OPT_PROTECT_LOGIN, ['type' => 'integer', 'sanitize_callback' => 'absint']);
-    register_setting('ultimateprotector', UP_OPT_LICENSE_KEY, ['type' => 'string', 'sanitize_callback' => 'sanitize_text_field']);
-    register_setting('ultimateprotector', UP_OPT_ONLY_PATHS, ['type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field']);
-    register_setting('ultimateprotector', UP_OPT_EXCEPT_PATHS, ['type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field']);
+    register_setting('relintio-agent', UP_OPT_ENABLED, ['type' => 'integer', 'sanitize_callback' => 'absint']);
+    register_setting('relintio-agent', UP_OPT_PROTECT_LOGIN, ['type' => 'integer', 'sanitize_callback' => 'absint']);
+    register_setting('relintio-agent', UP_OPT_LICENSE_KEY, ['type' => 'string', 'sanitize_callback' => 'sanitize_text_field']);
+    register_setting('relintio-agent', UP_OPT_ONLY_PATHS, ['type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field']);
+    register_setting('relintio-agent', UP_OPT_EXCEPT_PATHS, ['type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field']);
 }
 
 add_action('admin_init', 'up_register_settings');
@@ -712,7 +712,7 @@ function up_render_settings_page(): void
         <!-- PROTECTION PANEL -->
         <div class="up-panel" id="up-panel-protection">
             <form method="post" action="options.php">
-                <?php settings_fields('ultimateprotector'); ?>
+                <?php settings_fields('relintio-agent'); ?>
 
                 <div class="up-card">
                     <h3><span class="up-card-icon">⚙</span> Protection Settings</h3>
@@ -749,7 +749,7 @@ function up_render_settings_page(): void
         <!-- PATHS PANEL -->
         <div class="up-panel" id="up-panel-paths">
             <form method="post" action="options.php">
-                <?php settings_fields('ultimateprotector'); ?>
+                <?php settings_fields('relintio-agent'); ?>
                 <!-- Hidden fields to preserve other settings -->
                 <input type="hidden" name="<?php echo esc_attr(UP_OPT_ENABLED); ?>" value="<?php echo esc_attr($enabled); ?>" />
                 <input type="hidden" name="<?php echo esc_attr(UP_OPT_LICENSE_KEY); ?>" value="<?php echo esc_attr($licenseKey); ?>" />
@@ -1068,7 +1068,7 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     $bar->add_node([
         'id'    => 'relintio',
         'title' => $statusIcon . ' Relintio <span style="font-size:10px;opacity:0.6;margin-left:4px;">' . $statusText . '</span>',
-        'href'  => admin_url('admin.php?page=ultimateprotector'),
+        'href'  => admin_url('admin.php?page=relintio-agent'),
         'meta'  => ['class' => 'relintio-bar'],
     ]);
 
@@ -1086,14 +1086,14 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
         'id'     => 'relintio-settings',
         'parent' => 'relintio',
         'title'  => '⚙ Settings',
-        'href'   => admin_url('admin.php?page=ultimateprotector'),
+        'href'   => admin_url('admin.php?page=relintio-agent'),
     ]);
 
     $bar->add_node([
         'id'     => 'relintio-diag',
         'parent' => 'relintio',
         'title'  => '🔍 Diagnostics',
-        'href'   => admin_url('admin.php?page=ultimateprotector-diagnostics'),
+        'href'   => admin_url('admin.php?page=relintio-agent-diagnostics'),
     ]);
 
     $apiUrl = UP_PLATFORM_API_URL;
@@ -1166,7 +1166,7 @@ function up_render_dashboard_widget(): void
             🗑 Purge Cache
         </button>
         <div class="up-dw-links">
-            <a href="<?php echo esc_url(admin_url('admin.php?page=ultimateprotector')); ?>">⚙ Settings</a>
+            <a href="<?php echo esc_url(admin_url('admin.php?page=relintio-agent')); ?>">⚙ Settings</a>
             <a href="<?php echo esc_url($dashUrl); ?>" target="_blank">🖥 Console</a>
             <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/docs/wordpress'); ?>" target="_blank">📖 Docs</a>
             <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/pricing'); ?>" target="_blank">💰 Pricing</a>
@@ -1245,7 +1245,7 @@ function up_updates_check($transient)
     }
 
     $item = (object) [
-        'slug' => 'ultimateprotector',
+        'slug' => 'relintio-agent',
         'plugin' => $pluginFile,
         'new_version' => (string) $data['new_version'],
         'url' => (string) ($data['url'] ?? ''),
@@ -1263,7 +1263,7 @@ function up_plugins_api($result, $action, $args)
     if ($action !== 'plugin_information') {
         return $result;
     }
-    if (! isset($args->slug) || $args->slug !== 'ultimateprotector') {
+    if (! isset($args->slug) || $args->slug !== 'relintio-agent') {
         return $result;
     }
 
