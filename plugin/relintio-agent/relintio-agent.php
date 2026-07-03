@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: Relintio
+ * Plugin Name: Relintio Agent
  * Description: Relintio cloud security agent for WordPress.
  * Version: 1.1.3
  * Author: Relintio
