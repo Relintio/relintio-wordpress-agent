@@ -1,4 +1,4 @@
-# Relintio – WordPress Plugin v1.1.2
+# Relintio Agent – WordPress Plugin v1.1.3
 
 > **Note on Features & Quotas**: Advanced features (like Bot Challenge and Custom Shield Pages) are tied to your subscription plan. If you exceed your monthly API quota, the agent will operate in a degraded mode (basic protection) before ultimately failing-open to prevent locking you out of your own site. All configuration rules are centrally managed via the dashboard.
 
@@ -39,11 +39,11 @@ Every request is evaluated by an **additive 0–100 risk-scoring engine**. Signa
 
 ### Method 2: MU-Plugin (Earliest Boot)
 
-Copy `ultimateprotector.php` to `wp-content/mu-plugins/`:
+Copy `relintio-agent.php` to `wp-content/mu-plugins/`:
 
 ```php
-// wp-content/mu-plugins/ultimateprotector-loader.php
-require_once __DIR__ . '/ultimateprotector/ultimateprotector.php';
+// wp-content/mu-plugins/relintio-agent-loader.php
+require_once __DIR__ . '/relintio-agent/relintio-agent.php';
 ```
 
 ### Method 3: wp-config.php
@@ -51,7 +51,7 @@ require_once __DIR__ . '/ultimateprotector/ultimateprotector.php';
 ```php
 // wp-config.php (before "That's all, stop editing!")
 define('UP_LICENSE_KEY', 'UP_LIVE_xxxxx');
-require_once ABSPATH . 'wp-content/plugins/ultimateprotector/ultimateprotector.php';
+require_once ABSPATH . 'wp-content/plugins/relintio-agent/relintio-agent.php';
 ```
 
 ## Configuration
