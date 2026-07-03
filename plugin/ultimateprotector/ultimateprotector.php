@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Relintio
  * Description: Relintio cloud security agent for WordPress.
- * Version: 1.1.2
+ * Version: 1.1.3
  * Author: Relintio
  */
 
@@ -10,7 +10,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.1.2');
+define('UP_WP_PLUGIN_VERSION', '1.1.3');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 

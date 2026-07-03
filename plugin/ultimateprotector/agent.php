@@ -14,7 +14,7 @@
 if (! class_exists('RelintioAgent')) {
     class RelintioAgent
     {
-        private const VERSION       = '2.8.0';
+        private const VERSION       = '2.8.1';
         private const CACHE_TTL     = 60;
         private const HEARTBEAT_INTERVAL = 300; // 5 minutes
         private const MAX_UA_LENGTH = 1024;
@@ -105,6 +105,17 @@ if (! class_exists('RelintioAgent')) {
             if (! empty($rules['bypass_paths'])) {
                 foreach ($rules['bypass_paths'] as $p) {
                     if (self::pathMatches($path, $p)) return;
+                }
+            }
+
+            $isCurlSafe = false;
+            $curlSafetyPaths = $rules['curl_safety_paths'] ?? [];
+            if (is_array($curlSafetyPaths)) {
+                foreach ($curlSafetyPaths as $cspPattern) {
+                    if (self::pathMatches($path, $cspPattern)) {
+                        $isCurlSafe = true;
+                        break;
+                    }
                 }
             }
 
@@ -436,24 +447,26 @@ if (! class_exists('RelintioAgent')) {
             }
 
             // --- L4: Scanner UA Signatures ---
-            $scannerUas = $rules['scanner_uas'] ?? [];
-            if (is_array($scannerUas)) {
-                foreach ($scannerUas as $pattern) {
-                    $pattern = strtolower(trim((string) $pattern));
-                    if ($pattern !== '' && str_contains($ua, $pattern)) {
-                        self::logEvent('BLOCK', 'Scanner UA', 'scanner_ua', $ctx);
-                        self::block('Access denied', 'Scanner Detected', $rules);
+            if (! $isCurlSafe) {
+                $scannerUas = $rules['scanner_uas'] ?? [];
+                if (is_array($scannerUas)) {
+                    foreach ($scannerUas as $pattern) {
+                        $pattern = strtolower(trim((string) $pattern));
+                        if ($pattern !== '' && str_contains($ua, $pattern)) {
+                            self::logEvent('BLOCK', 'Scanner UA', 'scanner_ua', $ctx);
+                            self::block('Access denied', 'Scanner Detected', $rules);
+                        }
                     }
                 }
-            }
 
-            // --- L4b: Bot UA Regex ---
-            $botRegex = $rules['bot_ua_regex'] ?? '';
-            if (is_string($botRegex) && $botRegex !== '') {
-                $pattern = '/' . str_replace('/', '\\/', $botRegex) . '/i';
-                if (@preg_match($pattern, $rawUa) === 1) {
-                    self::logEvent('BLOCK', 'Bot UA Regex', 'bot_regex', $ctx);
-                    self::block('Access denied', 'Bot Detected', $rules);
+                // --- L4b: Bot UA Regex ---
+                $botRegex = $rules['bot_ua_regex'] ?? '';
+                if (is_string($botRegex) && $botRegex !== '') {
+                    $pattern = '/' . str_replace('/', '\\/', $botRegex) . '/i';
+                    if (@preg_match($pattern, $rawUa) === 1) {
+                        self::logEvent('BLOCK', 'Bot UA Regex', 'bot_regex', $ctx);
+                        self::block('Access denied', 'Bot Detected', $rules);
+                    }
                 }
             }
 
@@ -531,37 +544,39 @@ if (! class_exists('RelintioAgent')) {
                 }
             }
 
-            // --- L7: Sensitivity-adjusted thresholds ---
-            // Instead of blanket-challenging all traffic, sensitivity
-            // lowers the scoring thresholds so the engine is stricter.
-            $sensitivity = $rules['sensitivity'] ?? 'medium';
-            $thresholds = self::THRESHOLDS;
-            if ($sensitivity === 'high') {
-                $thresholds = ['ALLOW' => 0, 'SLOW' => 20, 'CHALLENGE' => 40, 'DECOY' => 60, 'BLOCK' => 75];
-            } elseif ($sensitivity === 'paranoid') {
-                $thresholds = ['ALLOW' => 0, 'SLOW' => 10, 'CHALLENGE' => 25, 'DECOY' => 50, 'BLOCK' => 65];
-            }
+            if (! $isCurlSafe) {
+                // --- L7: Sensitivity-adjusted thresholds ---
+                // Instead of blanket-challenging all traffic, sensitivity
+                // lowers the scoring thresholds so the engine is stricter.
+                $sensitivity = $rules['sensitivity'] ?? 'medium';
+                $thresholds = self::THRESHOLDS;
+                if ($sensitivity === 'high') {
+                    $thresholds = ['ALLOW' => 0, 'SLOW' => 20, 'CHALLENGE' => 40, 'DECOY' => 60, 'BLOCK' => 75];
+                } elseif ($sensitivity === 'paranoid') {
+                    $thresholds = ['ALLOW' => 0, 'SLOW' => 10, 'CHALLENGE' => 25, 'DECOY' => 50, 'BLOCK' => 65];
+                }
 
-            // --- Deep Scan: Additive Scoring Engine ---
-            [$score, $scoreReasons] = self::scoreRequest($ip, $rawUa, $_SERVER['REQUEST_METHOD'] ?? 'GET', $path);
-            $ctx['risk_score'] = $score;
+                // --- Deep Scan: Additive Scoring Engine ---
+                [$score, $scoreReasons] = self::scoreRequest($ip, $rawUa, $_SERVER['REQUEST_METHOD'] ?? 'GET', $path);
+                $ctx['risk_score'] = $score;
 
-            if ($score >= $thresholds['BLOCK']) {
-                self::logEvent('BLOCK', 'High Risk Score (' . $score . '): ' . implode(', ', $scoreReasons), 'high_risk_score', $ctx);
-                self::block('Access denied', 'Risk Assessment', $rules);
-            }
-            if ($score >= $thresholds['DECOY']) {
-                self::logEvent('DECOY', 'Decoy Score (' . $score . '): ' . implode(', ', $scoreReasons), 'decoy', $ctx);
-                self::respondDecoy($rules);
-            }
-            if ($score >= $thresholds['CHALLENGE']) {
-                self::logEvent('CHALLENGE', 'Challenge Score (' . $score . '): ' . implode(', ', $scoreReasons), 'challenge_score', $ctx);
-                self::respondChallenge();
-            }
-            if ($score >= $thresholds['SLOW']) {
-                self::logEvent('SLOW', 'Slow Score (' . $score . '): ' . implode(', ', $scoreReasons), 'slow', $ctx);
-                self::respondSlow();
-                // continues to allow after delay
+                if ($score >= $thresholds['BLOCK']) {
+                    self::logEvent('BLOCK', 'High Risk Score (' . $score . '): ' . implode(', ', $scoreReasons), 'high_risk_score', $ctx);
+                    self::block('Access denied', 'Risk Assessment', $rules);
+                }
+                if ($score >= $thresholds['DECOY']) {
+                    self::logEvent('DECOY', 'Decoy Score (' . $score . '): ' . implode(', ', $scoreReasons), 'decoy', $ctx);
+                    self::respondDecoy($rules);
+                }
+                if ($score >= $thresholds['CHALLENGE']) {
+                    self::logEvent('CHALLENGE', 'Challenge Score (' . $score . '): ' . implode(', ', $scoreReasons), 'challenge_score', $ctx);
+                    self::respondChallenge();
+                }
+                if ($score >= $thresholds['SLOW']) {
+                    self::logEvent('SLOW', 'Slow Score (' . $score . '): ' . implode(', ', $scoreReasons), 'slow', $ctx);
+                    self::respondSlow();
+                    // continues to allow after delay
+                }
             }
 
             // --- Obsidian Layer (full client-side injection) ---
