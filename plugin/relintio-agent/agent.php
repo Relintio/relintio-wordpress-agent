@@ -140,7 +140,7 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function loadRules(string $key, string $apiUrl, string $host): array
         {
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
             $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($key . $host) . '.dat';
             $cacheMac  = $cacheFile . '.mac';
 
@@ -882,7 +882,7 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function consumeToken(string $ip, float $mult): array
         {
-            $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard' . DIRECTORY_SEPARATOR . 'rl';
+            $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio' . DIRECTORY_SEPARATOR . 'rl';
             if (!is_dir($dir)) @mkdir($dir, 0700, true);
             $fn = $dir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
 
@@ -1002,7 +1002,7 @@ if (! class_exists('RelintioAgent')) {
         {
             if (empty(self::$licenseKey) || empty(self::$apiUrl)) return;
 
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
             $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . 'hb_' . md5(self::$licenseKey . $domain) . '.dat';
 
             // Throttle: only send once every HEARTBEAT_INTERVAL seconds.
@@ -1307,7 +1307,7 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function ipIntel(string $ip): ?array
         {
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard' . DIRECTORY_SEPARATOR . 'geo';
+            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio' . DIRECTORY_SEPARATOR . 'geo';
             $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
 
             // Check file cache

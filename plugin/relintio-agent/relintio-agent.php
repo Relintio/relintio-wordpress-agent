@@ -243,7 +243,7 @@ function up_render_diagnostics_page(): void
     }
 
     // 5. Cache status
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
     $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
     echo '</tbody></table>';
     echo '<h2 style="margin-top:20px">Cache Status</h2>';
@@ -325,7 +325,7 @@ function up_render_settings_page(): void
 
     // Read cached rules for security overview
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
     $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
     $cacheExists = file_exists($cacheFile);
     $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) : 0;
@@ -986,7 +986,7 @@ function up_flush_agent_cache(): array
 {
     $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
     $deleted = [];
 
     // Main rules cache
@@ -1128,7 +1128,7 @@ function up_render_dashboard_widget(): void
 
     $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'auraguard';
+    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
     $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
     $cacheExists = file_exists($cacheFile);
     $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) . 's' : '—';
