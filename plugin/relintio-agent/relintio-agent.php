@@ -1,10 +1,10 @@
 <?php
-/**
+/*
  * Plugin Name: Relintio Agent
  * Description: Relintio cloud security agent for WordPress.
  * Version: 1.1.3
  * Author: Relintio
- * License: GPLv2 or later
+ * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  */
 
