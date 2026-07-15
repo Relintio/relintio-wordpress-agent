@@ -323,10 +323,11 @@ if (! class_exists('RelintioAgent')) {
             $getParams = [];
             parse_str($_SERVER['QUERY_STRING'] ?? '', $getParams);
             if (isset($getParams['up_token'])) {
-                $decoded = base64_decode($getParams['up_token']);
+                $decoded = base64_decode((string) $getParams['up_token'], true);
                 if ($decoded && str_contains($decoded, '::')) {
                     [$ts, $sig] = explode('::', $decoded, 2);
-                    if (time() - (int) $ts <= 120) {
+                    $now = time();
+                    if (ctype_digit($ts) && abs($now - (int) $ts) <= 120) {
                         $calcSig = hash_hmac('sha256', $ts . '|' . self::$licenseKey, self::$licenseKey);
                         if (hash_equals($calcSig, $sig)) {
                             $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
