@@ -142,7 +142,7 @@ function up_render_diagnostics_page(): void
     echo '<tr><td><strong>openssl</strong></td><td>' . (function_exists('openssl_decrypt') ? '✅' : '❌') . '</td></tr>';
 
     // 3. Agent file check
-    $agentPath = __DIR__ . '/agent.php';
+    $agentPath = __DIR__ . '/includes/agent.php';
     echo '<tr><td><strong>agent.php exists</strong></td><td>' . (file_exists($agentPath) ? '✅' : '❌ MISSING') . '</td></tr>';
     if (file_exists($agentPath)) {
         $agentSrc = file_get_contents($agentPath);
@@ -540,7 +540,7 @@ function up_render_settings_page(): void
                     <tr><td>wp_remote_post</td><td><?php echo function_exists('wp_remote_post') ? '✅ Available' : '❌ Missing'; ?></td></tr>
                     <tr><td>cURL Extension</td><td><?php echo function_exists('curl_init') ? '✅ Available' : '❌ Missing'; ?></td></tr>
                     <tr><td>OpenSSL</td><td><?php echo function_exists('openssl_decrypt') ? '✅ Available' : '❌ Missing'; ?></td></tr>
-                    <tr><td>agent.php</td><td><?php echo file_exists(__DIR__ . '/agent.php') ? '✅ Present' : '❌ MISSING'; ?></td></tr>
+                    <tr><td>agent.php</td><td><?php echo file_exists(__DIR__ . '/includes/agent.php') ? '✅ Present' : '❌ MISSING'; ?></td></tr>
                     <tr><td>Excluded Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $except ?: ['(none)'])); ?></code></td></tr>
                     <?php if (!empty($only)): ?>
                     <tr><td>Only Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $only)); ?></code></td></tr>
@@ -931,7 +931,7 @@ function up_boot_protection(): void
 
     $only = up_normalize_lines_to_patterns((string) get_option(UP_OPT_ONLY_PATHS, ''));
 
-    require_once __DIR__.'/agent.php';
+    require_once __DIR__.'/includes/agent.php';
 
     $options = [
         'except_paths' => $except,
