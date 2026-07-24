@@ -1,23 +1,28 @@
 <?php
+
 /**
  * Relintio Protection Agent (PHP)
  *
  * Thin-client agent that connects to the Relintio API, retrieves
  * your encrypted protection ruleset, and enforces it at the edge.
  *
- * @package  Relintio
  * @version  2.0.0
+ *
  * @link     https://relintio.com/docs
+ *
  * @license  Proprietary — see https://relintio.com/legal/terms
  */
-
 if (! class_exists('RelintioAgent')) {
     class RelintioAgent
     {
-        private const VERSION       = '2.8.1';
-        private const CACHE_TTL     = 60;
+        private const VERSION = '2.8.1';
+
+        private const CACHE_TTL = 10;
+
         private const HEARTBEAT_INTERVAL = 300; // 5 minutes
+
         private const MAX_UA_LENGTH = 1024;
+
         private const LOG_BATCH_SIZE = 20;
 
         // --- Additive scoring thresholds (ported from OG engine) ---
@@ -27,14 +32,16 @@ if (! class_exists('RelintioAgent')) {
 
         // --- Token-bucket rate limiter ---
         private const RL_RATE_PER_SEC = 8;
+
         private const RL_BURST = 24;
+
         private const RL_ROUTE_MULTIPLIERS = [
-            '^/login'     => 0.4,
-            '^/auth'      => 0.4,
-            '^/api/'      => 0.7,
-            '^/assets/'   => 2.0,
-            '^/wp-login'  => 0.4,
-            '^/wp-admin'  => 0.5,
+            '^/login' => 0.4,
+            '^/auth' => 0.4,
+            '^/api/' => 0.7,
+            '^/assets/' => 2.0,
+            '^/wp-login' => 0.4,
+            '^/wp-admin' => 0.5,
         ];
 
         private const DECOY_HTML = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Scheduled Maintenance</title><style>body{background:#0a0a0a;color:#aaa;font-family:system-ui;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}.box{text-align:center;max-width:480px}h1{font-size:1.5rem;color:#fff;margin:0 0 1rem}p{color:#666;font-size:.875rem}</style></head><body><div class="box"><h1>Scheduled Maintenance</h1><p>We are currently performing scheduled maintenance. Please try again later.</p><p style="color:#444;font-size:.75rem;margin-top:2rem">ETA: ~15 minutes</p></div></body></html>';
@@ -60,15 +67,18 @@ if (! class_exists('RelintioAgent')) {
         ];
 
         private static ?array $logBuffer = null;
+
         private static string $licenseKey = '';
+
         private static string $apiUrl = '';
+
         private static ?array $lastRules = null;
 
         /**
          * Initialize protection for the current request.
          *
-         * @param  string               $licenseKey  Your Relintio license key
-         * @param  array<string,mixed>   $options     Optional: 'only_paths', 'except_paths', 'api_url'
+         * @param  string  $licenseKey  Your Relintio license key
+         * @param  array<string,mixed>  $options  Optional: 'only_paths', 'except_paths', 'api_url'
          */
         public static function protect(string $licenseKey, array $options = []): void
         {
@@ -76,21 +86,28 @@ if (! class_exists('RelintioAgent')) {
             self::$apiUrl = $options['api_url']
                 ?? (defined('UP_PLATFORM_API_URL') ? UP_PLATFORM_API_URL : '{{API_URL}}');
 
-            $host  = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
-            $uri   = (string) ($_SERVER['REQUEST_URI'] ?? '/');
-            $path  = strtolower(parse_url($uri, PHP_URL_PATH) ?: '/');
+            $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+            $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+            $path = strtolower(parse_url($uri, PHP_URL_PATH) ?: '/');
 
             // Path filtering (supports trailing * wildcards, e.g. /wp-admin/*)
             if (! empty($options['only_paths'])) {
                 $match = false;
                 foreach ($options['only_paths'] as $p) {
-                    if (self::pathMatches($path, $p)) { $match = true; break; }
+                    if (self::pathMatches($path, $p)) {
+                        $match = true;
+                        break;
+                    }
                 }
-                if (! $match) return;
+                if (! $match) {
+                    return;
+                }
             }
             if (! empty($options['except_paths'])) {
                 foreach ($options['except_paths'] as $p) {
-                    if (self::pathMatches($path, $p)) return;
+                    if (self::pathMatches($path, $p)) {
+                        return;
+                    }
                 }
             }
 
@@ -100,11 +117,15 @@ if (! class_exists('RelintioAgent')) {
             }
 
             $rules = self::loadRules($licenseKey, self::$apiUrl, $host);
-            if (empty($rules)) return;
+            if (empty($rules)) {
+                return;
+            }
 
             if (! empty($rules['bypass_paths'])) {
                 foreach ($rules['bypass_paths'] as $p) {
-                    if (self::pathMatches($path, $p)) return;
+                    if (self::pathMatches($path, $p)) {
+                        return;
+                    }
                 }
             }
 
@@ -140,11 +161,12 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function loadRules(string $key, string $apiUrl, string $host): array
         {
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
-            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($key . $host) . '.dat';
-            $cacheMac  = $cacheFile . '.mac';
+            $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
+            $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($key.$host).'.dat';
+            $cacheMac = $cacheFile.'.mac';
+            $staleRules = null;
 
-            if (is_file($cacheFile) && is_file($cacheMac) && (time() - filemtime($cacheFile)) < self::CACHE_TTL) {
+            if (is_file($cacheFile) && is_file($cacheMac)) {
                 $cached = @file_get_contents($cacheFile);
                 $storedMac = @file_get_contents($cacheMac);
                 if ($cached !== false && $storedMac !== false) {
@@ -153,8 +175,13 @@ if (! class_exists('RelintioAgent')) {
                     if (hash_equals($expectedMac, $storedMac)) {
                         $data = @json_decode($cached, true);
                         if (is_array($data)) {
-                            if (isset($data['_status'])) return [];
-                            return self::sanitizeRules($data);
+                            if (isset($data['_status'])) {
+                                return [];
+                            }
+                            $staleRules = self::sanitizeRules($data);
+                            if ((time() - filemtime($cacheFile)) < self::syncTtl($key, $host)) {
+                                return $staleRules;
+                            }
                         }
                     }
                     // HMAC mismatch — cache was tampered with, delete and re-fetch
@@ -164,57 +191,78 @@ if (! class_exists('RelintioAgent')) {
             }
 
             $payload = self::httpPost(
-                rtrim($apiUrl, '/') . '/agent/verify',
+                rtrim($apiUrl, '/').'/agent/verify',
                 [
-                    'license_key'   => $key,
-                    'domain'        => $host,
+                    'license_key' => $key,
+                    'domain' => $host,
                     'agent_version' => self::VERSION,
-                    'agent_kind'    => 'php-thin',
+                    'agent_kind' => defined('UP_WP_PLUGIN_VERSION') ? 'wordpress' : 'php-thin',
+                    'blocked_ips_version' => (int) ($staleRules['blocked_ips_version'] ?? 0),
+                    'intel_version' => (int) ($staleRules['intel_version'] ?? 0),
                 ],
                 5
             );
 
-            if ($payload === null) return [];
+            if ($payload === null) {
+                return $staleRules ?? [];
+            }
 
             $response = @json_decode($payload, true);
-            if (! is_array($response)) return [];
+            if (! is_array($response)) {
+                return $staleRules ?? [];
+            }
 
             // Handle non-success statuses (expired, outdated, quota_exceeded)
             $status = $response['status'] ?? '';
             if ($status === 'expired' || $status === 'outdated' || $status === 'quota_exceeded') {
-                if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+                if (! is_dir($cacheDir)) {
+                    @mkdir($cacheDir, 0700, true);
+                }
                 $jsonRules = json_encode(['_status' => $status]);
                 @file_put_contents($cacheFile, $jsonRules, LOCK_EX);
                 @chmod($cacheFile, 0600);
                 @file_put_contents($cacheMac, hash_hmac('sha256', $jsonRules, $key), LOCK_EX);
                 @chmod($cacheMac, 0600);
+
                 return [];
             }
 
-            if (empty($response['payload']) || empty($response['encrypted'])) return [];
+            if (empty($response['payload']) || empty($response['encrypted'])) {
+                return $staleRules ?? [];
+            }
 
             $decoded = base64_decode($response['payload']);
-            if ($decoded === false || strlen($decoded) < 49) return [];
+            if ($decoded === false || strlen($decoded) < 49) {
+                return $staleRules ?? [];
+            }
 
-            $iv         = substr($decoded, 0, 16);
-            $hmac       = substr($decoded, -32);
+            $iv = substr($decoded, 0, 16);
+            $hmac = substr($decoded, -32);
             $ciphertext = substr($decoded, 16, -32);
 
-            $encKey       = hash('sha256', $key, true);
-            $macKey       = hash('sha256', $key . ':hmac', true);
-            $expectedHmac = hash_hmac('sha256', $iv . $ciphertext, $macKey, true);
+            $encKey = hash('sha256', $key, true);
+            $macKey = hash('sha256', $key.':hmac', true);
+            $expectedHmac = hash_hmac('sha256', $iv.$ciphertext, $macKey, true);
 
-            if (! hash_equals($expectedHmac, $hmac)) return [];
+            if (! hash_equals($expectedHmac, $hmac)) {
+                return $staleRules ?? [];
+            }
 
             $plain = @openssl_decrypt($ciphertext, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
-            if ($plain === false) return [];
+            if ($plain === false) {
+                return $staleRules ?? [];
+            }
 
             $rules = @json_decode($plain, true);
-            if (! is_array($rules)) return [];
+            if (! is_array($rules)) {
+                return $staleRules ?? [];
+            }
 
             $rules = self::sanitizeRules($rules);
 
-            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            if (! is_dir($cacheDir)) {
+                @mkdir($cacheDir, 0700, true);
+            }
             $jsonRules = json_encode($rules);
             @file_put_contents($cacheFile, $jsonRules, LOCK_EX);
             @chmod($cacheFile, 0600);
@@ -223,6 +271,11 @@ if (! class_exists('RelintioAgent')) {
             @chmod($cacheMac, 0600);
 
             return $rules;
+        }
+
+        private static function syncTtl(string $key, string $host): int
+        {
+            return self::CACHE_TTL - 2 + (hexdec(substr(hash('sha256', $key.$host), 0, 2)) % 5);
         }
 
         /**
@@ -238,6 +291,7 @@ if (! class_exists('RelintioAgent')) {
                     $rules[$field] = self::sanitizeHtml($rules[$field]);
                 }
             }
+
             return $rules;
         }
 
@@ -258,6 +312,7 @@ if (! class_exists('RelintioAgent')) {
             $html = preg_replace('#\s+on[a-z]+\s*=\s*[^\s>]+#si', '', $html);
             // Remove javascript: and data: URI schemes
             $html = preg_replace('#(href|src|action)\s*=\s*(["\'])\s*(javascript|data)\s*:.*?\2#si', '$1=$2#$2', $html);
+
             return $html;
         }
 
@@ -283,7 +338,9 @@ if (! class_exists('RelintioAgent')) {
             $intel = self::ipIntel($ip);
             if ($country === null && $intel !== null) {
                 $country = ($intel['country'] ?? null) ?: null;
-                if ($country === 'XX') $country = null;
+                if ($country === 'XX') {
+                    $country = null;
+                }
             }
             $org = $intel['org'] ?? null;
 
@@ -309,13 +366,14 @@ if (! class_exists('RelintioAgent')) {
             }
 
             // --- Passport check (challenge flow) ---
-            $passportValue = hash('sha256', 'verified' . self::$licenseKey);
+            $passportValue = hash('sha256', 'verified'.self::$licenseKey);
             if (
                 (isset($_COOKIE['relintio_passport']) && $_COOKIE['relintio_passport'] === $passportValue)
                 || (isset($_COOKIE['up_passport']) && $_COOKIE['up_passport'] === $passportValue)
             ) {
                 // Passed challenge — allow through
                 self::logEvent('ALLOW', 'Passport', null, $ctx);
+
                 return;
             }
 
@@ -328,9 +386,9 @@ if (! class_exists('RelintioAgent')) {
                     [$ts, $sig] = explode('::', $decoded, 2);
                     $now = time();
                     if (ctype_digit($ts) && abs($now - (int) $ts) <= 120) {
-                        $calcSig = hash_hmac('sha256', $ts . '|' . self::$licenseKey, self::$licenseKey);
+                        $calcSig = hash_hmac('sha256', $ts.'|'.self::$licenseKey, self::$licenseKey);
                         if (hash_equals($calcSig, $sig)) {
-                            $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                            $secure = (! empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
                                 || ($_SERVER['SERVER_PORT'] ?? null) == 443;
                             setcookie('relintio_passport', $passportValue, [
                                 'expires' => time() + 86400 * 7, 'path' => '/',
@@ -338,7 +396,7 @@ if (! class_exists('RelintioAgent')) {
                             ]);
                             self::logEvent('ALLOW', 'Token Exchange', null, $ctx);
                             // Redirect to clean URL without token
-                            header('Location: ' . strtok($uri, '?'));
+                            header('Location: '.strtok($uri, '?'));
                             exit;
                         }
                     }
@@ -351,6 +409,7 @@ if (! class_exists('RelintioAgent')) {
             $whitelistIps = $rules['whitelist_ips'] ?? [];
             if (is_array($whitelistIps) && in_array($ip, $whitelistIps, true)) {
                 self::logEvent('ALLOW', 'Whitelisted IP', null, $ctx);
+
                 return;
             }
 
@@ -358,13 +417,15 @@ if (! class_exists('RelintioAgent')) {
             if (! empty($rules['seo_safety_enabled'])) {
                 // SEO safety ON: allow verified crawlers through
                 if (self::isVerifiedCrawler($ip, $ua)) {
-                    self::logEvent('ALLOW', 'SEO Safety (' . self::crawlerLabel($ua) . ')', null, $ctx);
+                    self::logEvent('ALLOW', 'SEO Safety ('.self::crawlerLabel($ua).')', null, $ctx);
+
                     return;
                 }
                 // Social preview bots (Slack, Discord, Telegram, WhatsApp) use cloud
                 // infra without consistent rDNS — allow by UA match when SEO is ON.
                 if (self::isKnownSocialPreviewBot($ua)) {
-                    self::logEvent('ALLOW', 'SEO Safety (' . self::crawlerLabel($ua) . ')', null, $ctx);
+                    self::logEvent('ALLOW', 'SEO Safety ('.self::crawlerLabel($ua).')', null, $ctx);
+
                     return;
                 }
             } else {
@@ -375,11 +436,11 @@ if (! class_exists('RelintioAgent')) {
                     if (str_contains($ua, $bot)) {
                         if (self::isVerifiedCrawler($ip, $ua)) {
                             // Real crawler — soft block (no ban, just 403)
-                            self::logEvent('BLOCK', 'SEO Disabled — Verified Crawler: ' . $bot, 'seo_disabled_crawler', $ctx);
+                            self::logEvent('BLOCK', 'SEO Disabled — Verified Crawler: '.$bot, 'seo_disabled_crawler', $ctx);
                             self::respondSoftBlock('Search engine access is currently disabled on this site.', 'SEO Disabled', $rules);
                         }
                         // Fake crawler — hard block + ban
-                        self::logEvent('BLOCK', 'Fake Crawler: ' . $bot, 'fake_crawler', $ctx);
+                        self::logEvent('BLOCK', 'Fake Crawler: '.$bot, 'fake_crawler', $ctx);
                         self::block('Access denied', 'Fake Crawler Detected', $rules);
                     }
                 }
@@ -399,10 +460,10 @@ if (! class_exists('RelintioAgent')) {
             if (is_array($blockGeo) && ! empty($blockGeo) && $country) {
                 $geoMode = $rules['geo_mode'] ?? 'blacklist';
                 $inList = in_array(strtoupper($country), array_map('strtoupper', $blockGeo), true);
-                $shouldBlock = ($geoMode === 'whitelist') ? !$inList : $inList;
+                $shouldBlock = ($geoMode === 'whitelist') ? ! $inList : $inList;
                 if ($shouldBlock) {
                     self::logEvent('BLOCK', 'Geo Firewall', 'geo_soft', $ctx);
-                    self::respondSoftBlock('Access restricted in your region.', 'Geo Firewall', $rules);
+                    self::respondGeoBlock();
                 }
             }
 
@@ -421,7 +482,7 @@ if (! class_exists('RelintioAgent')) {
             $honeypotHeaders = $rules['honeypot_headers'] ?? [];
             if (is_array($honeypotHeaders) && ! empty($honeypotHeaders)) {
                 foreach ($honeypotHeaders as $header) {
-                    $phpKey = 'HTTP_' . strtoupper(str_replace('-', '_', (string) $header));
+                    $phpKey = 'HTTP_'.strtoupper(str_replace('-', '_', (string) $header));
                     if (isset($_SERVER[$phpKey]) && $_SERVER[$phpKey] !== '') {
                         self::logEvent('BLOCK', 'Honeypot Header', 'honeypot_header', $ctx);
                         self::block('Scanner signature detected in request headers.', 'Honeypot Header', $rules);
@@ -463,7 +524,9 @@ if (! class_exists('RelintioAgent')) {
                 // --- L4b: Bot UA Regex ---
                 $botRegex = $rules['bot_ua_regex'] ?? '';
                 if (is_string($botRegex) && $botRegex !== '') {
-                    $pattern = '/' . str_replace('/', '\\/', $botRegex) . '/i';
+                    $pattern = @preg_match($botRegex, '') !== false
+                        ? $botRegex
+                        : '/'.str_replace('/', '\\/', $botRegex).'/i';
                     if (@preg_match($pattern, $rawUa) === 1) {
                         self::logEvent('BLOCK', 'Bot UA Regex', 'bot_regex', $ctx);
                         self::block('Access denied', 'Bot Detected', $rules);
@@ -471,49 +534,9 @@ if (! class_exists('RelintioAgent')) {
                 }
             }
 
-            // --- L5: Banned ISPs/ASNs (via MaxMind org name from API) ---
-            // Only enforce when VPN/Proxy Shield is enabled (matches compiled engine).
-            if (! empty($rules['block_vpn'])) {
-                $bannedIsps = $rules['banned_isps'] ?? [];
-                $bannedAsns = $rules['banned_asns'] ?? [];
-                $allBanned = array_merge(
-                    is_array($bannedIsps) ? $bannedIsps : [],
-                    is_array($bannedAsns) ? $bannedAsns : []
-                );
-                if (! empty($allBanned) && $org !== null && $org !== '') {
-                    $orgLower = strtolower($org);
-                    foreach ($allBanned as $needle) {
-                        $needle = strtolower(trim((string) $needle));
-                        if ($needle !== '' && str_contains($orgLower, $needle)) {
-                            self::logEvent('BLOCK', 'Banned ISP/ASN: ' . $org, 'banned_isp', $ctx);
-                            self::block('Access denied', 'Banned Network', $rules);
-                        }
-                    }
-                    // Also check rDNS as secondary signal
-                    $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
-                    if ($rdns && $rdns !== $ip) {
-                        foreach ($allBanned as $needle) {
-                            $needle = strtolower(trim((string) $needle));
-                            if ($needle !== '' && str_contains($rdns, $needle)) {
-                                self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
-                                self::block('Access denied', 'Banned Network', $rules);
-                            }
-                        }
-                    }
-                } elseif (! empty($allBanned)) {
-                    // Fallback to rDNS only if API didn't return org
-                    $rdns = $rdns ?? strtolower((string) @gethostbyaddr($ip));
-                    if ($rdns && $rdns !== $ip) {
-                        foreach ($allBanned as $needle) {
-                            $needle = strtolower(trim((string) $needle));
-                            if ($needle !== '' && str_contains($rdns, $needle)) {
-                                self::logEvent('BLOCK', 'Banned ISP/ASN (rDNS)', 'banned_isp', $ctx);
-                                self::block('Access denied', 'Banned Network', $rules);
-                            }
-                        }
-                    }
-                }
-            }
+            // Provider and ASN labels are analysis metadata only. Organization
+            // names and reverse DNS are not authoritative enough to hard-block.
+            // Exact infrastructure enforcement is performed through blocked CIDRs.
 
             // --- L6: Banned Referrers ---
             $bannedReferrers = $rules['banned_referrers'] ?? [];
@@ -534,13 +557,13 @@ if (! class_exists('RelintioAgent')) {
                 if ($wafResult !== null) {
                     $action = $wafResult['action'] ?? 'block';
                     if ($action === 'block') {
-                        self::logEvent('BLOCK', 'Custom WAF: ' . $wafResult['type'], 'custom_waf', $ctx);
+                        self::logEvent('BLOCK', 'Custom WAF: '.$wafResult['type'], 'custom_waf', $ctx);
                         self::block('Access denied', 'Custom WAF Rule', $rules);
                     } elseif ($action === 'challenge') {
-                        self::logEvent('CHALLENGE', 'Custom WAF: ' . $wafResult['type'], 'custom_waf', $ctx);
+                        self::logEvent('CHALLENGE', 'Custom WAF: '.$wafResult['type'], 'custom_waf', $ctx);
                         self::respondChallenge();
                     } elseif ($action === 'log') {
-                        self::logEvent('ALLOW', 'Custom WAF (log-only): ' . $wafResult['type'], 'custom_waf_log', $ctx);
+                        self::logEvent('ALLOW', 'Custom WAF (log-only): '.$wafResult['type'], 'custom_waf_log', $ctx);
                     }
                 }
             }
@@ -562,19 +585,19 @@ if (! class_exists('RelintioAgent')) {
                 $ctx['risk_score'] = $score;
 
                 if ($score >= $thresholds['BLOCK']) {
-                    self::logEvent('BLOCK', 'High Risk Score (' . $score . '): ' . implode(', ', $scoreReasons), 'high_risk_score', $ctx);
+                    self::logEvent('BLOCK', 'High Risk Score ('.$score.'): '.implode(', ', $scoreReasons), 'high_risk_score', $ctx);
                     self::block('Access denied', 'Risk Assessment', $rules);
                 }
                 if ($score >= $thresholds['DECOY']) {
-                    self::logEvent('DECOY', 'Decoy Score (' . $score . '): ' . implode(', ', $scoreReasons), 'decoy', $ctx);
+                    self::logEvent('DECOY', 'Decoy Score ('.$score.'): '.implode(', ', $scoreReasons), 'decoy', $ctx);
                     self::respondDecoy($rules);
                 }
                 if ($score >= $thresholds['CHALLENGE']) {
-                    self::logEvent('CHALLENGE', 'Challenge Score (' . $score . '): ' . implode(', ', $scoreReasons), 'challenge_score', $ctx);
+                    self::logEvent('CHALLENGE', 'Challenge Score ('.$score.'): '.implode(', ', $scoreReasons), 'challenge_score', $ctx);
                     self::respondChallenge();
                 }
                 if ($score >= $thresholds['SLOW']) {
-                    self::logEvent('SLOW', 'Slow Score (' . $score . '): ' . implode(', ', $scoreReasons), 'slow', $ctx);
+                    self::logEvent('SLOW', 'Slow Score ('.$score.'): '.implode(', ', $scoreReasons), 'slow', $ctx);
                     self::respondSlow();
                     // continues to allow after delay
                 }
@@ -613,9 +636,10 @@ if (! class_exists('RelintioAgent')) {
                         }
                         $pos = stripos($buffer, '</body>');
                         if ($pos !== false) {
-                            return substr($buffer, 0, $pos) . $injection . substr($buffer, $pos);
+                            return substr($buffer, 0, $pos).$injection.substr($buffer, $pos);
                         }
-                        return $buffer . $injection;
+
+                        return $buffer.$injection;
                     });
                 }
             }
@@ -663,7 +687,7 @@ if (! class_exists('RelintioAgent')) {
             }
 
             if ($js !== '') {
-                $parts[] = '<script id="aura-obsidian">(function(){try{' . $js . '}catch(_e){}})();</script>';
+                $parts[] = '<script id="aura-obsidian">(function(){try{'.$js.'}catch(_e){}})();</script>';
             }
 
             return implode('', $parts);
@@ -683,20 +707,27 @@ if (! class_exists('RelintioAgent')) {
                     break;
                 }
             }
-            if (! $isCrawlerUa) return false;
+            if (! $isCrawlerUa) {
+                return false;
+            }
 
             // Forward-confirmed rDNS
             $rdns = strtolower((string) @gethostbyaddr($ip));
-            if (! $rdns || $rdns === $ip) return false;
+            if (! $rdns || $rdns === $ip) {
+                return false;
+            }
 
             $forwardIps = array_map('strval', @gethostbynamel($rdns) ?: []);
-            if (! in_array($ip, $forwardIps, true)) return false;
+            if (! in_array($ip, $forwardIps, true)) {
+                return false;
+            }
 
             foreach (self::SEO_HOSTS as $host) {
-                if (str_ends_with($rdns, '.' . $host) || $rdns === $host) {
+                if (str_ends_with($rdns, '.'.$host) || $rdns === $host) {
                     return true;
                 }
             }
+
             return false;
         }
 
@@ -709,8 +740,11 @@ if (! class_exists('RelintioAgent')) {
         {
             $socialTokens = ['slackbot', 'slack-imgproxy', 'discordbot', 'telegrambot', 'whatsapp'];
             foreach ($socialTokens as $t) {
-                if (str_contains($ua, $t)) return true;
+                if (str_contains($ua, $t)) {
+                    return true;
+                }
             }
+
             return false;
         }
 
@@ -742,7 +776,6 @@ if (! class_exists('RelintioAgent')) {
         // Additive scoring engine (ported from OG UltimateProtector)
         // =======================================================
 
-
         /**
          * Score the current request by stacking weighted signals.
          * Returns [int $score, string[] $reasons].
@@ -755,30 +788,45 @@ if (! class_exists('RelintioAgent')) {
             // Token-bucket rate limit check
             $mult = self::routeMultiplier($path);
             $rl = self::consumeToken($ip, $mult);
-            if ($rl['exceeded']) { $score += 35; $reasons[] = 'rate_burst'; }
+            if ($rl['exceeded']) {
+                $score += 35;
+                $reasons[] = 'rate_burst';
+            }
 
             // UA quality signals
             if ($ua === '') {
-                $score += 50; $reasons[] = 'ua_empty';
+                $score += 50;
+                $reasons[] = 'ua_empty';
             } elseif (strlen($ua) < 10) {
-                $score += 25; $reasons[] = 'ua_too_short';
+                $score += 25;
+                $reasons[] = 'ua_too_short';
             }
 
             // Missing Accept-Language
             $acceptLang = $_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '';
-            if (empty($acceptLang)) { $score += 20; $reasons[] = 'no_accept_language'; }
+            if (empty($acceptLang)) {
+                $score += 20;
+                $reasons[] = 'no_accept_language';
+            }
 
             // Missing or generic Accept header
             $accept = $_SERVER['HTTP_ACCEPT'] ?? '';
-            if (empty($accept) || $accept === '*/*') { $score += 15; $reasons[] = 'generic_accept'; }
+            if (empty($accept) || $accept === '*/*') {
+                $score += 15;
+                $reasons[] = 'generic_accept';
+            }
 
             // Connection: close (HTTP/1.0 bot signal)
             $conn = $_SERVER['HTTP_CONNECTION'] ?? '';
-            if (strtolower($conn) === 'close') { $score += 10; $reasons[] = 'conn_close'; }
+            if (strtolower($conn) === 'close') {
+                $score += 10;
+                $reasons[] = 'conn_close';
+            }
 
             // POST with no Referer (programmatic submission)
             if ($method === 'POST' && empty($_SERVER['HTTP_REFERER'])) {
-                $score += 15; $reasons[] = 'post_no_referer';
+                $score += 15;
+                $reasons[] = 'post_no_referer';
             }
 
             // Scanner keyword match in UA (soft signal via scoring, not hard block)
@@ -788,7 +836,8 @@ if (! class_exists('RelintioAgent')) {
                 foreach ($scannerKeywords as $kw) {
                     $kw = strtolower(trim((string) $kw));
                     if ($kw !== '' && str_contains($uaLower, $kw)) {
-                        $score += 40; $reasons[] = 'scanner_keyword';
+                        $score += 15;
+                        $reasons[] = 'scanner_keyword';
                         break;
                     }
                 }
@@ -811,28 +860,35 @@ if (! class_exists('RelintioAgent')) {
                     $headers[str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', substr($name, 5)))))] = $value;
                 }
             }
+
             return $headers;
         }
 
         private static function evaluateCustomWafRules(array $wafRules, array $ctx, array $headers): ?array
         {
             foreach ($wafRules as $rule) {
-                if (!is_array($rule)) continue;
+                if (! is_array($rule)) {
+                    continue;
+                }
                 $type = $rule['type'] ?? '';
                 $value = $rule['value'] ?? '';
                 $action = $rule['action'] ?? 'block';
-                if ($type === '' || $value === '') continue;
+                if ($type === '' || $value === '') {
+                    continue;
+                }
 
                 if ($type === 'ip_block') {
                     if (str_contains($value, '/')) {
-                        if (self::cidrMatch($ctx['ip'], $value)) return ['type' => $type, 'value' => $value, 'action' => $action];
+                        if (self::cidrMatch($ctx['ip'], $value)) {
+                            return ['type' => $type, 'value' => $value, 'action' => $action];
+                        }
                     } elseif ($ctx['ip'] === $value) {
                         return ['type' => $type, 'value' => $value, 'action' => $action];
                     }
                 } elseif ($type === 'path_block') {
                     $pattern = $value;
-                    if (!str_starts_with($pattern, '/') && !str_starts_with($pattern, '#') && !str_starts_with($pattern, '~')) {
-                        $pattern = '/' . preg_quote($pattern, '/') . '/i';
+                    if (! str_starts_with($pattern, '/') && ! str_starts_with($pattern, '#') && ! str_starts_with($pattern, '~')) {
+                        $pattern = '/'.preg_quote($pattern, '/').'/i';
                     }
                     if (@preg_match($pattern, $ctx['path'])) {
                         return ['type' => $type, 'value' => $value, 'action' => $action];
@@ -864,6 +920,7 @@ if (! class_exists('RelintioAgent')) {
                     }
                 }
             }
+
             return null;
         }
 
@@ -873,8 +930,11 @@ if (! class_exists('RelintioAgent')) {
         private static function routeMultiplier(string $path): float
         {
             foreach (self::RL_ROUTE_MULTIPLIERS as $rx => $m) {
-                if (preg_match("#{$rx}#i", $path)) return $m;
+                if (preg_match("#{$rx}#i", $path)) {
+                    return $m;
+                }
             }
+
             return 1.0;
         }
 
@@ -883,13 +943,15 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function consumeToken(string $ip, float $mult): array
         {
-            $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio' . DIRECTORY_SEPARATOR . 'rl';
-            if (!is_dir($dir)) @mkdir($dir, 0700, true);
-            $fn = $dir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
+            $dir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio'.DIRECTORY_SEPARATOR.'rl';
+            if (! is_dir($dir)) {
+                @mkdir($dir, 0700, true);
+            }
+            $fn = $dir.DIRECTORY_SEPARATOR.md5($ip).'.json';
 
             $now = microtime(true);
             $data = @json_decode((string) @file_get_contents($fn), true);
-            if (!is_array($data) || !isset($data['ts'])) {
+            if (! is_array($data) || ! isset($data['ts'])) {
                 $data = ['ts' => $now, 'tokens' => self::RL_BURST];
             }
 
@@ -906,6 +968,7 @@ if (! class_exists('RelintioAgent')) {
             }
 
             @file_put_contents($fn, json_encode($data), LOCK_EX);
+
             return ['exceeded' => $exceeded];
         }
 
@@ -923,7 +986,7 @@ if (! class_exists('RelintioAgent')) {
         private static function respondDecoy(array $rules): void
         {
             http_response_code(200);
-            if (!empty($rules['cloak_html'])) {
+            if (! empty($rules['cloak_html'])) {
                 echo $rules['cloak_html'];
             } else {
                 echo self::DECOY_HTML;
@@ -938,13 +1001,12 @@ if (! class_exists('RelintioAgent')) {
         {
             $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
             $currentUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http')
-                . '://' . ($_SERVER['HTTP_HOST'] ?? '') . strtok($uri, '?');
-            $baseUrl = str_replace('/api', '', rtrim(self::$apiUrl, '/'));
-
+                .'://'.($_SERVER['HTTP_HOST'] ?? '').strtok($uri, '?');
             $token = null;
+            $challengeUrl = null;
             try {
                 $resp = self::httpPost(
-                    rtrim(self::$apiUrl, '/') . '/agent/challenge/init',
+                    rtrim(self::$apiUrl, '/').'/agent/challenge/init',
                     ['license_key' => self::$licenseKey, 'return_url' => $currentUrl],
                     2
                 );
@@ -952,12 +1014,15 @@ if (! class_exists('RelintioAgent')) {
                     $json = @json_decode($resp, true);
                     if (is_array($json) && ($json['status'] ?? null) === 'success' && ! empty($json['token'])) {
                         $token = $json['token'];
+                        $challengeUrl = is_string($json['challenge_url'] ?? null) ? $json['challenge_url'] : null;
                     }
                 }
-            } catch (\Throwable $e) {}
+            } catch (Throwable $e) {
+            }
 
             if ($token) {
-                header('Location: ' . $baseUrl . '/security-check?' . http_build_query(['token' => $token]));
+                $location = $challengeUrl ?: self::platformWebUrl(self::$apiUrl).'/security-check?'.http_build_query(['token' => $token]);
+                header('Location: '.$location);
             } else {
                 // Fallback: block page instead of leaking license key
                 self::block('Verification required. Please try again.', 'Challenge Unavailable');
@@ -965,26 +1030,41 @@ if (! class_exists('RelintioAgent')) {
             exit;
         }
 
+        private static function platformWebUrl(string $apiUrl): string
+        {
+            $parts = parse_url($apiUrl);
+            if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+                return rtrim($apiUrl, '/');
+            }
+
+            $host = preg_replace('/^api\./i', '', (string) $parts['host']) ?: (string) $parts['host'];
+            $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+
+            return strtolower((string) $parts['scheme']).'://'.$host.$port;
+        }
+
         /**
          * Log an event for telemetry.
          */
         private static function logEvent(string $action, string $reason, ?string $ruleId, array $ctx): void
         {
-            if (self::$logBuffer === null) return;
+            if (self::$logBuffer === null) {
+                return;
+            }
             self::$logBuffer[] = [
-                'action'     => $action,
-                'reason'     => $reason,
-                'rule_id'    => $ruleId,
-                'ip'         => $ctx['ip'] ?? '',
-                'ua'         => $ctx['ua'] ?? '',
-                'method'     => $ctx['method'] ?? '',
-                'host'       => $ctx['host'] ?? '',
-                'path'       => $ctx['path'] ?? '',
-                'country'    => $ctx['country'] ?? '',
+                'action' => $action,
+                'reason' => $reason,
+                'rule_id' => $ruleId,
+                'ip' => $ctx['ip'] ?? '',
+                'ua' => $ctx['ua'] ?? '',
+                'method' => $ctx['method'] ?? '',
+                'host' => $ctx['host'] ?? '',
+                'path' => $ctx['path'] ?? '',
+                'country' => $ctx['country'] ?? '',
                 'risk_score' => $ctx['risk_score'] ?? 0,
-                'isp'        => $ctx['isp'] ?? null,
-                'asn'        => $ctx['asn'] ?? null,
-                'timestamp'  => time(),
+                'isp' => $ctx['isp'] ?? null,
+                'asn' => $ctx['asn'] ?? null,
+                'timestamp' => time(),
             ];
         }
 
@@ -992,7 +1072,7 @@ if (! class_exists('RelintioAgent')) {
          * Send a lightweight heartbeat ping to the platform (throttled to every 5 minutes).
          *
          * Uses a separate file-based throttle so the heartbeat fires even when the
-         * 60-second rule cache prevents /verify calls. The platform uses this to
+         * jittered 8–12-second rule cache prevents per-request /verify calls. The platform uses this to
          * maintain a TTL-based "alive" status: if no heartbeat arrives within
          * 6 minutes, the agent is automatically considered offline.
          *
@@ -1001,10 +1081,12 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function sendHeartbeat(string $domain): void
         {
-            if (empty(self::$licenseKey) || empty(self::$apiUrl)) return;
+            if (empty(self::$licenseKey) || empty(self::$apiUrl)) {
+                return;
+            }
 
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
-            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . 'hb_' . md5(self::$licenseKey . $domain) . '.dat';
+            $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
+            $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.'hb_'.md5(self::$licenseKey.$domain).'.dat';
 
             // Throttle: only send once every HEARTBEAT_INTERVAL seconds.
             if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < self::HEARTBEAT_INTERVAL) {
@@ -1012,29 +1094,32 @@ if (! class_exists('RelintioAgent')) {
             }
 
             // Touch the throttle file immediately (before the HTTP call).
-            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            if (! is_dir($cacheDir)) {
+                @mkdir($cacheDir, 0700, true);
+            }
             @file_put_contents($cacheFile, (string) time(), LOCK_EX);
 
             // Non-blocking POST — 50 ms hard cap, fire-and-forget.
             try {
-                $url  = rtrim(self::$apiUrl, '/') . '/agent/heartbeat';
+                $url = rtrim(self::$apiUrl, '/').'/agent/heartbeat';
                 $json = json_encode([
-                    'license_key'   => self::$licenseKey,
-                    'domain'        => $domain,
+                    'license_key' => self::$licenseKey,
+                    'domain' => $domain,
                     'agent_version' => self::VERSION,
-                    'timestamp'     => time(),
+                    'agent_kind' => defined('UP_WP_PLUGIN_VERSION') ? 'wordpress' : 'php-thin',
+                    'timestamp' => time(),
                 ], JSON_UNESCAPED_SLASHES);
 
                 if (function_exists('curl_init')) {
                     $ch = curl_init($url);
                     if ($ch !== false) {
                         curl_setopt_array($ch, [
-                            CURLOPT_POST           => true,
-                            CURLOPT_POSTFIELDS     => $json,
+                            CURLOPT_POST => true,
+                            CURLOPT_POSTFIELDS => $json,
                             CURLOPT_RETURNTRANSFER => true,
-                            CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
-                            CURLOPT_TIMEOUT_MS     => 50,
-                            CURLOPT_NOSIGNAL       => 1,
+                            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                            CURLOPT_TIMEOUT_MS => 50,
+                            CURLOPT_NOSIGNAL => 1,
                             CURLOPT_SSL_VERIFYPEER => true,
                             CURLOPT_FOLLOWLOCATION => false,
                         ]);
@@ -1045,8 +1130,8 @@ if (! class_exists('RelintioAgent')) {
                     // Fallback: stream with 1-second timeout (best-effort)
                     @file_get_contents($url, false, stream_context_create([
                         'http' => [
-                            'method'  => 'POST',
-                            'header'  => "Content-Type: application/json\r\n",
+                            'method' => 'POST',
+                            'header' => "Content-Type: application/json\r\n",
                             'content' => $json,
                             'timeout' => 1,
                             'ignore_errors' => true,
@@ -1054,7 +1139,7 @@ if (! class_exists('RelintioAgent')) {
                         'ssl' => ['verify_peer' => true],
                     ]));
                 }
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 // Heartbeat is best-effort; never block page rendering.
             }
         }
@@ -1065,33 +1150,36 @@ if (! class_exists('RelintioAgent')) {
          */
         public static function flushLogs(): void
         {
-            if (empty(self::$logBuffer) || empty(self::$licenseKey) || empty(self::$apiUrl)) return;
+            if (empty(self::$logBuffer) || empty(self::$licenseKey) || empty(self::$apiUrl)) {
+                return;
+            }
 
             $batch = array_slice(self::$logBuffer, 0, self::LOG_BATCH_SIZE);
             self::$logBuffer = null; // prevent re-entry
 
-            $logUrl = rtrim(self::$apiUrl, '/') . '/agent/log';
+            $logUrl = rtrim(self::$apiUrl, '/').'/agent/log';
 
             foreach ($batch as $event) {
                 try {
                     self::httpPost($logUrl, [
-                        'license_key'  => self::$licenseKey,
-                        'ip'           => $event['ip'] ?? '',
-                        'action'       => $event['action'] ?? 'ALLOW',
-                        'reason'       => $event['reason'] ?? '',
-                        'reason_code'  => $event['rule_id'] ?? null,
-                        'user_agent'   => $event['ua'] ?? '',
-                        'country'      => $event['country'] ?? 'XX',
-                        'method'       => $event['method'] ?? '',
-                        'host'         => $event['host'] ?? '',
-                        'path'         => $event['path'] ?? '/',
-                        'isp'          => $event['isp'] ?? null,
-                        'asn'          => $event['asn'] ?? null,
-                        'risk_score'   => $event['risk_score'] ?? 0,
-                        'agent_kind'   => 'php-thin',
-                        'agent_version'=> self::VERSION,
+                        'license_key' => self::$licenseKey,
+                        'ip' => $event['ip'] ?? '',
+                        'action' => $event['action'] ?? 'ALLOW',
+                        'reason' => $event['reason'] ?? '',
+                        'reason_code' => $event['rule_id'] ?? null,
+                        'user_agent' => $event['ua'] ?? '',
+                        'country' => $event['country'] ?? 'XX',
+                        'method' => $event['method'] ?? '',
+                        'host' => $event['host'] ?? '',
+                        'path' => $event['path'] ?? '/',
+                        'isp' => $event['isp'] ?? null,
+                        'asn' => $event['asn'] ?? null,
+                        'risk_score' => $event['risk_score'] ?? 0,
+                        'agent_kind' => defined('UP_WP_PLUGIN_VERSION') ? 'wordpress' : 'php-thin',
+                        'agent_version' => self::VERSION,
                     ], 2);
-                } catch (\Throwable $e) {}
+                } catch (Throwable $e) {
+                }
             }
         }
 
@@ -1103,61 +1191,74 @@ if (! class_exists('RelintioAgent')) {
         private static function pathMatches(string $path, string $pattern): bool
         {
             $pattern = strtolower(trim($pattern));
-            if ($pattern === '' || $pattern === '*') return true;
+            if ($pattern === '' || $pattern === '*') {
+                return true;
+            }
 
             // Strip trailing wildcard indicators for prefix matching
             if (str_ends_with($pattern, '/*')) {
                 $prefix = substr($pattern, 0, -2);
+
                 return str_starts_with($path, $prefix);
             }
             if (str_ends_with($pattern, '*')) {
                 $prefix = substr($pattern, 0, -1);
+
                 return str_starts_with($path, $prefix);
             }
 
             // Exact match (or prefix for directory-like paths ending with /)
-            return $path === $pattern || str_starts_with($path, $pattern . '/');
+            return $path === $pattern || str_starts_with($path, $pattern.'/');
         }
 
         /**
          * Unified HTTP POST — uses the best available transport.
          * Priority: wp_remote_post (WordPress) → cURL → file_get_contents
          *
-         * @return string|null  Response body or null on failure.
+         * @return string|null Response body or null on failure.
          */
         private static function httpPost(string $url, array $data, int $timeout = 5): ?string
         {
             $json = json_encode($data, JSON_UNESCAPED_SLASHES);
-            if (! is_string($json)) return null;
+            if (! is_string($json)) {
+                return null;
+            }
 
             // 1. WordPress HTTP API (handles SSL, proxy, and server quirks)
             if (function_exists('wp_remote_post')) {
                 $res = wp_remote_post($url, [
-                    'timeout'   => $timeout,
+                    'timeout' => $timeout,
                     'sslverify' => true,
-                    'headers'   => [
+                    'headers' => [
                         'Content-Type' => 'application/json',
-                        'Accept'       => 'application/json',
+                        'Accept' => 'application/json',
                     ],
                     'body' => $json,
                 ]);
-                if (is_wp_error($res)) return null;
+                if (is_wp_error($res)) {
+                    return null;
+                }
                 $code = (int) wp_remote_retrieve_response_code($res);
-                if ($code < 200 || $code >= 500) return null;
+                if ($code < 200 || $code >= 500) {
+                    return null;
+                }
                 $body = wp_remote_retrieve_body($res);
+
                 return is_string($body) && $body !== '' ? $body : null;
             }
 
             // 2. cURL
             if (function_exists('curl_init')) {
                 $ch = curl_init($url);
-                if ($ch === false) return null;
+                if ($ch === false) {
+                    return null;
+                }
                 curl_setopt_array($ch, [
-                    CURLOPT_POST           => true,
-                    CURLOPT_POSTFIELDS     => $json,
+                    CURLOPT_POST => true,
+                    CURLOPT_POSTFIELDS => $json,
                     CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json'],
-                    CURLOPT_TIMEOUT        => $timeout,
+                    CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json'],
+                    CURLOPT_TIMEOUT => $timeout,
                     CURLOPT_CONNECTTIMEOUT => $timeout,
                     CURLOPT_SSL_VERIFYPEER => true,
                     CURLOPT_FOLLOWLOCATION => false,
@@ -1165,15 +1266,18 @@ if (! class_exists('RelintioAgent')) {
                 $result = curl_exec($ch);
                 $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 curl_close($ch);
-                if (! is_string($result) || $result === '' || $code < 200 || $code >= 500) return null;
+                if (! is_string($result) || $result === '' || $code < 200 || $code >= 500) {
+                    return null;
+                }
+
                 return $result;
             }
 
             // 3. file_get_contents (last resort)
             $result = @file_get_contents($url, false, stream_context_create([
                 'http' => [
-                    'method'  => 'POST',
-                    'header'  => "Content-Type: application/json\r\nAccept: application/json\r\n",
+                    'method' => 'POST',
+                    'header' => "Content-Type: application/json\r\nAccept: application/json\r\n",
                     'content' => $json,
                     'timeout' => $timeout,
                     'ignore_errors' => true,
@@ -1218,14 +1322,37 @@ if (! class_exists('RelintioAgent')) {
             exit;
         }
 
+        private static function respondGeoBlock(): void
+        {
+            http_response_code(403);
+            header('Content-Type: text/html; charset=UTF-8');
+            header('Cache-Control: no-store, private');
+            header('X-Robots-Tag: noindex, nofollow, noarchive');
+
+            $reference = 'RL-'.strtoupper(bin2hex(random_bytes(8)));
+            $host = htmlspecialchars((string) ($_SERVER['HTTP_HOST'] ?? 'this service'), ENT_QUOTES, 'UTF-8');
+            $path = htmlspecialchars((string) ($_SERVER['REQUEST_URI'] ?? '/'), ENT_QUOTES, 'UTF-8');
+
+            echo self::renderGeoBlock($host, $path, $reference);
+            exit;
+        }
+
+        private static function renderGeoBlock(string $host, string $path, string $reference): string
+        {
+            return <<<HTML
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><title>Access unavailable</title><style>*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#f7f7f5;color:#151515}body{font-family:Arial,Helvetica,sans-serif;border-top:3px solid #f0b90b}.wrap{width:min(920px,calc(100% - 48px));margin:0 auto;padding:64px 0 80px}.brand{display:flex;align-items:center;gap:10px;margin-bottom:72px;font-size:12px;font-weight:800;letter-spacing:.14em}.mark{display:grid;place-items:center;width:26px;height:26px;background:#f0b90b;color:#151515;font-size:13px;font-weight:900}.eyebrow{margin:0 0 18px;color:#777;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}h1{max-width:680px;margin:0;font-size:clamp(38px,6vw,68px);line-height:1.02;letter-spacing:-.045em;font-weight:700}.lead{max-width:620px;margin:28px 0 0;color:#555;font-size:16px;line-height:1.7}.details{max-width:720px;margin-top:56px;padding-top:20px;border-top:1px solid #d8d8d3;font-family:SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:12px;line-height:1.8;color:#676767}.row{display:grid;grid-template-columns:100px minmax(0,1fr);gap:16px}.value{color:#202020;overflow-wrap:anywhere}.foot{margin-top:64px;color:#8a8a86;font-size:12px;line-height:1.6}.foot strong{color:#3a3a38}@media(max-width:600px){.wrap{width:min(100% - 32px,920px);padding-top:38px}.brand{margin-bottom:52px}.details{margin-top:42px}.row{grid-template-columns:1fr;gap:2px;margin-bottom:10px}}</style></head><body><main class="wrap"><div class="brand"><span class="mark">R</span><span>RELINTIO</span></div><p class="eyebrow">Regional access policy</p><h1>Access is unavailable from your region.</h1><p class="lead">The owner of this service has limited where it can be accessed. Your request was not classified as malicious, and no permanent block was created.</p><div class="details"><div class="row"><span>Service</span><span class="value">{$host}</span></div><div class="row"><span>Request</span><span class="value">{$path}</span></div><div class="row"><span>Reference</span><span class="value">{$reference}</span></div></div><p class="foot">If you believe this restriction is unintended, contact the service owner and include the reference above.<br><strong>Policy enforcement by Relintio.</strong></p></main></body></html>
+HTML;
+        }
+
         /**
          * Render the branded Relintio block page.
          */
         private static function renderBrandedBlock(string $reason): string
         {
-            $rid  = 'RAY-' . bin2hex(random_bytes(6));
-            $ip   = self::clientIp();
+            $rid = 'RAY-'.bin2hex(random_bytes(6));
+            $ip = self::clientIp();
             $time = gmdate('Y-m-d\TH:i:s\Z');
+
             return str_replace(
                 ['{{RAY_ID}}', '{{IP}}', '{{REASON}}', '{{TIME}}'],
                 [htmlspecialchars($rid), htmlspecialchars($ip), htmlspecialchars($reason), $time],
@@ -1239,9 +1366,12 @@ if (! class_exists('RelintioAgent')) {
                 $val = $_SERVER[$key] ?? null;
                 if ($val) {
                     $ip = trim(explode(',', $val)[0]);
-                    if (filter_var($ip, FILTER_VALIDATE_IP)) return $ip;
+                    if (filter_var($ip, FILTER_VALIDATE_IP)) {
+                        return $ip;
+                    }
                 }
             }
+
             return '0.0.0.0';
         }
 
@@ -1250,30 +1380,42 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function cidrMatch(string $ip, string $cidr): bool
         {
-            if (strpos($cidr, '/') === false) return false;
+            if (strpos($cidr, '/') === false) {
+                return false;
+            }
             [$subnet, $mask] = explode('/', $cidr);
             $isIpV6 = (strpos($ip, ':') !== false);
             $isSubnetV6 = (strpos($subnet, ':') !== false);
-            if ($isIpV6 !== $isSubnetV6) return false;
+            if ($isIpV6 !== $isSubnetV6) {
+                return false;
+            }
 
             if ($isIpV6) {
                 $ipBin = @inet_pton($ip);
                 $subnetBin = @inet_pton($subnet);
-                if ($ipBin === false || $subnetBin === false) return false;
+                if ($ipBin === false || $subnetBin === false) {
+                    return false;
+                }
                 $mask = (int) $mask;
                 $len = (int) floor($mask / 8);
-                if (substr($ipBin, 0, $len) !== substr($subnetBin, 0, $len)) return false;
+                if (substr($ipBin, 0, $len) !== substr($subnetBin, 0, $len)) {
+                    return false;
+                }
                 $rem = $mask % 8;
                 if ($rem > 0) {
                     return (ord($ipBin[$len]) & (0xFF << (8 - $rem))) === (ord($subnetBin[$len]) & (0xFF << (8 - $rem)));
                 }
+
                 return true;
             }
 
             $ipLong = ip2long($ip);
             $subnetLong = ip2long($subnet);
-            if ($ipLong === false || $subnetLong === false) return false;
+            if ($ipLong === false || $subnetLong === false) {
+                return false;
+            }
             $mask = -1 << (32 - (int) $mask);
+
             return ($ipLong & $mask) === ($subnetLong & $mask);
         }
 
@@ -1295,8 +1437,10 @@ if (! class_exists('RelintioAgent')) {
             }
             if (function_exists('geoip_country_code_by_name')) {
                 $code = @geoip_country_code_by_name($ip);
+
                 return $code ?: null;
             }
+
             return null;
         }
 
@@ -1308,8 +1452,8 @@ if (! class_exists('RelintioAgent')) {
          */
         private static function ipIntel(string $ip): ?array
         {
-            $cacheDir  = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio' . DIRECTORY_SEPARATOR . 'geo';
-            $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($ip) . '.json';
+            $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio'.DIRECTORY_SEPARATOR.'geo';
+            $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($ip).'.json';
 
             // Check file cache
             if (is_file($cacheFile)) {
@@ -1319,7 +1463,7 @@ if (! class_exists('RelintioAgent')) {
                     $data = @json_decode($cached, true);
                     if (is_array($data)) {
                         // Successful results: 24h cache. Failed results (null): 5 min cache
-                        $hasData = !empty($data['country']) || !empty($data['org']);
+                        $hasData = ! empty($data['country']) || ! empty($data['org']);
                         $ttl = $hasData ? 86400 : 300;
                         if ($age < $ttl) {
                             return $data;
@@ -1332,7 +1476,7 @@ if (! class_exists('RelintioAgent')) {
             $result = ['country' => null, 'org' => null, 'asn' => null];
             try {
                 $resp = self::httpPost(
-                    rtrim(self::$apiUrl, '/') . '/agent/geo-lookup',
+                    rtrim(self::$apiUrl, '/').'/agent/geo-lookup',
                     ['license_key' => self::$licenseKey, 'ip' => $ip],
                     3
                 );
@@ -1353,10 +1497,13 @@ if (! class_exists('RelintioAgent')) {
                         }
                     }
                 }
-            } catch (\Throwable $e) {}
+            } catch (Throwable $e) {
+            }
 
             // Persist to disk cache
-            if (! is_dir($cacheDir)) @mkdir($cacheDir, 0700, true);
+            if (! is_dir($cacheDir)) {
+                @mkdir($cacheDir, 0700, true);
+            }
             @file_put_contents($cacheFile, json_encode($result), LOCK_EX);
 
             return $result;

@@ -162,7 +162,7 @@ function up_render_diagnostics_page(): void
         'license_key'   => $licenseKey,
         'domain'        => $domain,
         'agent_version' => UP_WP_PLUGIN_VERSION,
-        'agent_kind'    => 'php-thin',
+        'agent_kind'    => 'wordpress',
     ]);
 
     $res = wp_remote_post($verifyUrl, [
@@ -302,6 +302,19 @@ function up_register_settings(): void
 
 add_action('admin_init', 'up_register_settings');
 
+function up_platform_web_url(string $apiUrl): string
+{
+    $parts = wp_parse_url($apiUrl);
+    if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+        return rtrim($apiUrl, '/');
+    }
+
+    $host = preg_replace('/^api\./i', '', (string) $parts['host']) ?: (string) $parts['host'];
+    $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+
+    return strtolower((string) $parts['scheme']).'://'.$host.$port;
+}
+
 
 
 function up_render_settings_page(): void
@@ -317,7 +330,7 @@ function up_render_settings_page(): void
     $exceptPaths = (string) get_option(UP_OPT_EXCEPT_PATHS, implode("\n", up_default_except_paths()));
 
     $apiUrl = rtrim((string) UP_PLATFORM_API_URL, '/');
-    $dashboardUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+    $dashboardUrl = up_platform_web_url($apiUrl);
     $docsUrl = rtrim($dashboardUrl, '/').'/docs/wordpress';
     $supportUrl = rtrim($dashboardUrl, '/').'/contact';
 
@@ -956,6 +969,7 @@ function up_boot_protection(): void
                 'license_key'   => $licenseKey,
                 'domain'        => $domain ?? 'unknown',
                 'agent_version' => UP_WP_PLUGIN_VERSION,
+                'agent_kind'    => 'wordpress',
                 'timestamp'     => time(),
             ]),
         ]);
@@ -1099,7 +1113,7 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     ]);
 
     $apiUrl = UP_PLATFORM_API_URL;
-    $dashUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+    $dashUrl = up_platform_web_url($apiUrl);
     $bar->add_node([
         'id'     => 'relintio-console',
         'parent' => 'relintio',
@@ -1136,7 +1150,7 @@ function up_render_dashboard_widget(): void
     $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) . 's' : '—';
 
     $apiUrl = UP_PLATFORM_API_URL;
-    $dashUrl = preg_replace('~/api$~', '', $apiUrl) ?: $apiUrl;
+    $dashUrl = up_platform_web_url($apiUrl);
 
     ?>
     <style>

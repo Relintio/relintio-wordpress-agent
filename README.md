@@ -30,14 +30,14 @@ Every request is evaluated by an **additive 0–100 risk-scoring engine**. Signa
 
 ## Installation
 
-### Method 1: Dashboard (Recommended)
+### Dashboard Package
 
-1. Go to **Console → Deployment → WordPress**
+1. Go to **Dashboard → Deployment → WordPress**
 2. Download the `.zip` plugin bundle
 3. In WordPress admin: **Plugins → Add New → Upload Plugin**
-4. Activate and enter your license key under **Settings → Relintio**
+4. Activate the generated plugin; its Relintio connection is already attached
 
-### Method 2: MU-Plugin (Earliest Boot)
+### Advanced: MU-Plugin (Earliest Boot)
 
 Copy `relintio-agent.php` to `wp-content/mu-plugins/`:
 
@@ -59,7 +59,7 @@ require_once ABSPATH . 'wp-content/plugins/relintio-agent/relintio-agent.php';
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `UP_LICENSE_KEY` | — | License key from Relintio console |
-| `UP_API_URL` | `https://relintio.com/api` | API endpoint |
+| `UP_API_URL` | `https://api.relintio.com/v1` | Canonical API endpoint |
 | `UP_MODE` | `enforce` | `observe` (log only) or `enforce` |
 | `UP_LOG_ALLOWED` | `false` | Log ALLOW-tier requests |
 | `UP_RATE_TOKENS` | `8` | Token-bucket refill rate (tokens/sec) |
@@ -80,3 +80,12 @@ If the Relintio API is unreachable, the plugin silently passes all traffic. Your
 ## Uninstallation
 
 Deactivate and delete via **Plugins → Installed Plugins**. No database tables are created; all telemetry is stored server-side.
+
+## Dashboard Deployment Workflow
+
+1. Open **Dashboard → Deployment**, select **WordPress**, and download the prepared plugin ZIP.
+2. In WordPress, open **Plugins → Add New → Upload Plugin**, upload the ZIP, and activate Relintio.
+3. Open one public WordPress page so the plugin can report its first check-in.
+4. Enter that exact page URL in Relintio and select **Verify target**.
+
+The generated plugin already contains the selected integration settings and reports runtime kind `wordpress`. Policy changes remain managed in Relintio **Configuration**.
