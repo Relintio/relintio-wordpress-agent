@@ -2,7 +2,7 @@
 /*
  * Plugin Name: Relintio Agent
  * Description: Relintio cloud security agent for WordPress.
- * Version: 1.1.3
+ * Version: 1.1.4
  * Author: Relintio
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -12,7 +12,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.1.3');
+define('UP_WP_PLUGIN_VERSION', '1.1.4');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
