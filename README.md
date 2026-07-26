@@ -1,4 +1,4 @@
-# Relintio Agent – WordPress Plugin v1.1.3
+# Relintio Agent – WordPress Plugin v1.1.5
 
 > **Note on Features & Quotas**: Advanced features (like Bot Challenge and Custom Shield Pages) are tied to your subscription plan. If you exceed your monthly API quota, the agent will operate in a degraded mode (basic protection) before ultimately failing-open to prevent locking you out of your own site. All configuration rules are centrally managed via the dashboard.
 
@@ -76,6 +76,12 @@ When enabled in the dashboard, verified Googlebot and Bingbot crawlers bypass th
 ## Fail-Open Guarantee
 
 If the Relintio API is unreachable, the plugin silently passes all traffic. Your site is never blocked due to connectivity issues.
+
+## Automatic Updates
+
+The plugin is distributed only through the Relintio dashboard, not the WordPress.org plugin directory, so it checks the Relintio platform (not wordpress.org) for new versions. When one is available it shows up as a normal "Update available" row on the Plugins screen and installs automatically — no action required, and the license key and settings persist through the update.
+
+Do not search for a "Relintio" plugin under **Plugins → Add New**; it is not published on WordPress.org by design, only distributed via the dashboard.
 
 ## Uninstallation
 

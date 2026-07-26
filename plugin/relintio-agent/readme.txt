@@ -3,7 +3,7 @@ Contributors: Relintio
 Tags: security, WAF, protection, firewall, anti-bot
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.1.3
+Stable tag: 1.1.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,3 +32,11 @@ Every request is evaluated by an additive 0-100 risk-scoring engine. Signals are
 == Uninstallation ==
 
 Deactivate and delete via Plugins -> Installed Plugins. No database tables are created; all telemetry is stored server-side.
+
+== Changelog ==
+
+= 1.1.5 =
+* Self-hosted auto-updates: the plugin now checks the platform for new versions, shows them on the Plugins screen like any other plugin, and installs them automatically. Distribution is self-hosted (Dashboard -> Deployment), not through WordPress.org.
+
+= 1.1.4 =
+* Maintenance release.

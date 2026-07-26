@@ -2,7 +2,7 @@
 /*
  * Plugin Name: Relintio Agent
  * Description: Relintio cloud security agent for WordPress.
- * Version: 1.1.4
+ * Version: 1.1.5
  * Author: Relintio
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -12,7 +12,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('UP_WP_PLUGIN_VERSION', '1.1.4');
+define('UP_WP_PLUGIN_VERSION', '1.1.5');
 define('UP_PLATFORM_API_URL', '{{API_URL}}');
 define('UP_DEFAULT_LICENSE_KEY', '{{LICENSE_KEY}}');
 
@@ -24,6 +24,9 @@ const UP_OPT_LICENSE_KEY = 'up_license_key';
 const UP_OPT_ONLY_PATHS = 'up_only_paths';
 const UP_OPT_EXCEPT_PATHS = 'up_except_paths';
 const UP_OPT_PROTECT_LOGIN = 'up_protect_login';
+const UP_WP_SLUG = 'relintio-agent';
+const UP_UPDATE_CACHE_KEY = 'up_update_check_cache';
+const UP_UPDATE_CACHE_TTL = 6 * HOUR_IN_SECONDS;
 
 function up_normalize_lines_to_patterns(string $raw): array
 {
@@ -1068,6 +1071,214 @@ add_action('wp_ajax_up_purge_cache', function () {
 
     wp_send_json_success(implode(' · ', $parts));
 });
+
+// --- Self-Update (self-hosted distribution — not WordPress.org) ---
+
+/**
+ * Calls the platform's update-check endpoint. Fail-open: returns null on any
+ * transport/HTTP failure so a down API never breaks wp-admin or blocks the
+ * site's own traffic handling.
+ */
+function up_wp_update_check(string $licenseKey, string $domain): ?array
+{
+    if ($licenseKey === '') {
+        return null;
+    }
+
+    $res = wp_remote_post(UP_UPDATE_API_BASE . '/wp/plugin/update-check', [
+        'timeout' => 10,
+        'sslverify' => true,
+        'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+        'body' => wp_json_encode([
+            'license_key' => $licenseKey,
+            'domain' => $domain,
+            'current_version' => UP_WP_PLUGIN_VERSION,
+        ]),
+    ]);
+
+    if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
+        return null;
+    }
+
+    $data = json_decode((string) wp_remote_retrieve_body($res), true);
+
+    return is_array($data) ? $data : null;
+}
+
+/**
+ * pre_set_site_transient_update_plugins — tells WordPress core whether an
+ * update exists. Result is cached in its own transient (independent of
+ * WordPress's own transient lifecycle) so this doesn't add an unbounded
+ * caller against the platform's agent API on every admin page load.
+ */
+function up_check_for_plugin_update($transient)
+{
+    if (! is_object($transient) || ! isset($transient->checked)) {
+        return $transient;
+    }
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    if ($licenseKey === '') {
+        return $transient;
+    }
+
+    $pluginFile = plugin_basename(__FILE__);
+    $domain = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown');
+    $forceCheck = isset($_GET['force-check']);
+
+    $data = $forceCheck ? null : get_transient(UP_UPDATE_CACHE_KEY);
+    if (! is_array($data)) {
+        $data = up_wp_update_check($licenseKey, $domain);
+        if (is_array($data)) {
+            set_transient(UP_UPDATE_CACHE_KEY, $data, UP_UPDATE_CACHE_TTL);
+        }
+    }
+
+    if (! is_array($data)) {
+        // API unreachable — leave the transient untouched (fail-open).
+        return $transient;
+    }
+
+    unset($transient->response[$pluginFile], $transient->no_update[$pluginFile]);
+
+    $item = (object) [
+        'id' => 'relintio.com/plugins/' . UP_WP_SLUG,
+        'slug' => UP_WP_SLUG,
+        'plugin' => $pluginFile,
+        'new_version' => (string) ($data['new_version'] ?? UP_WP_PLUGIN_VERSION),
+        'url' => (string) ($data['url'] ?? ''),
+        'package' => (string) ($data['package'] ?? ''),
+        'tested' => '7.0',
+        'requires' => '5.0',
+        'requires_php' => '7.4',
+    ];
+
+    if (! empty($data['update_available']) && $item->package !== '') {
+        $transient->response[$pluginFile] = $item;
+    } else {
+        $item->package = '';
+        $transient->no_update[$pluginFile] = $item;
+    }
+
+    return $transient;
+}
+add_filter('pre_set_site_transient_update_plugins', 'up_check_for_plugin_update');
+
+/**
+ * plugins_api — powers the "View version x.x details" modal on the Plugins
+ * screen for our slug only; every other plugin's lookup passes through.
+ */
+function up_plugins_api_info($result, $action, $args)
+{
+    if ($action !== 'plugin_information' || ! isset($args->slug) || $args->slug !== UP_WP_SLUG) {
+        return $result;
+    }
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    if ($licenseKey === '') {
+        return $result;
+    }
+
+    $domain = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown');
+
+    $res = wp_remote_post(UP_UPDATE_API_BASE . '/wp/plugin/info', [
+        'timeout' => 10,
+        'sslverify' => true,
+        'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+        'body' => wp_json_encode(['license_key' => $licenseKey, 'domain' => $domain]),
+    ]);
+
+    if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
+        return $result;
+    }
+
+    $data = json_decode((string) wp_remote_retrieve_body($res), true);
+    if (! is_array($data)) {
+        return $result;
+    }
+
+    return (object) [
+        'name' => (string) ($data['name'] ?? 'Relintio Agent'),
+        'slug' => UP_WP_SLUG,
+        'version' => (string) ($data['version'] ?? UP_WP_PLUGIN_VERSION),
+        'author' => (string) ($data['author'] ?? 'Relintio'),
+        'homepage' => (string) ($data['homepage'] ?? ''),
+        'sections' => (array) ($data['sections'] ?? []),
+    ];
+}
+add_filter('plugins_api', 'up_plugins_api_info', 10, 3);
+
+/**
+ * upgrader_pre_download — the transient's cached `package` URL carries a
+ * 15-minute download token and can be hours old by the time WordPress
+ * actually fetches it (its own transient is cached far longer than that).
+ * Re-mint a fresh token right before download instead of trusting the
+ * stale one, so updates never fail on an expired link.
+ */
+function up_pre_download_package($reply, $package, $upgrader)
+{
+    if (! is_string($package) || ! str_contains($package, '/wp/plugin/download')) {
+        return $reply;
+    }
+
+    $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
+    if ($licenseKey === '') {
+        return $reply;
+    }
+
+    $domain = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown');
+    $data = up_wp_update_check($licenseKey, $domain);
+    $freshPackage = is_array($data) ? (string) ($data['package'] ?? '') : '';
+    if ($freshPackage === '') {
+        return $reply;
+    }
+
+    if (! function_exists('download_url')) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+    }
+
+    $tmpFile = download_url($freshPackage);
+
+    return is_wp_error($tmpFile) ? $reply : $tmpFile;
+}
+add_filter('upgrader_pre_download', 'up_pre_download_package', 10, 3);
+
+/**
+ * upgrader_process_complete — drop the cached update-check result once we've
+ * actually updated, so the settings screen and Plugins list reflect the new
+ * version immediately instead of waiting out the cache TTL.
+ */
+function up_after_plugin_update($upgrader, array $hookExtra): void
+{
+    if (($hookExtra['action'] ?? '') !== 'update' || ($hookExtra['type'] ?? '') !== 'plugin') {
+        return;
+    }
+
+    $plugins = (array) ($hookExtra['plugins'] ?? []);
+    if (! in_array(plugin_basename(__FILE__), $plugins, true)) {
+        return;
+    }
+
+    delete_transient(UP_UPDATE_CACHE_KEY);
+}
+add_action('upgrader_process_complete', 'up_after_plugin_update', 10, 2);
+
+/**
+ * The settings screen already promises "Plugin updates are delivered
+ * automatically via the platform. No action required." WordPress's own
+ * per-plugin auto-update toggle defaults to off, so force it on for this
+ * slug to actually deliver on that promise; every other plugin's decision
+ * passes through untouched.
+ */
+function up_force_auto_update($update, $item)
+{
+    if (isset($item->slug) && $item->slug === UP_WP_SLUG) {
+        return true;
+    }
+
+    return $update;
+}
+add_filter('auto_update_plugin', 'up_force_auto_update', 10, 2);
 
 // --- Admin Bar Node (LiteSpeed-style) ---
 
