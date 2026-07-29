@@ -39,6 +39,7 @@ function up_normalize_lines_to_patterns(string $raw): array
         }
         $out[] = $p;
     }
+
     return array_values(array_unique($out));
 }
 
@@ -109,6 +110,37 @@ function up_admin_menu(): void
 
 add_action('admin_menu', 'up_admin_menu');
 
+/**
+ * Signing headers for a call this wrapper makes on its own.
+ *
+ * The agent inside `includes/agent.php` signs everything it sends, but the
+ * plugin wrapper makes three calls of its own — the connection test, the
+ * heartbeat and the cache purge — and none of them went through it. Under
+ * `agent_signature_mode=required` all three take a 401: the heartbeat is
+ * non-blocking so nobody sees it and the site silently reads as offline, and
+ * the Purge Agent Cache button stops bumping rules_version while still
+ * reporting success locally.
+ *
+ * Duplicated here rather than reached into the agent class, because the
+ * wrapper runs in contexts — the admin screens, an AJAX handler — where the
+ * agent has not been booted and its static licence key is unset.
+ *
+ * @param  string  $json  The exact body that will be transmitted.
+ * @return array<string,string>
+ */
+function up_signing_headers(string $json, string $licenseKey): array
+{
+    $timestamp = time();
+    $nonce = rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+    $base = 'v1:'.$timestamp.':'.$nonce.':'.hash('sha256', $json);
+
+    return [
+        'X-Relintio-Timestamp' => (string) $timestamp,
+        'X-Relintio-Nonce' => $nonce,
+        'X-Relintio-Signature' => 'v1='.hash_hmac('sha256', $base, $licenseKey),
+    ];
+}
+
 function up_render_diagnostics_page(): void
 {
     if (! current_user_can('manage_options')) {
@@ -129,28 +161,28 @@ function up_render_diagnostics_page(): void
     echo '<tbody>';
 
     // 1. Config
-    echo '<tr><td><strong>API URL</strong></td><td>' . esc_html($apiUrl) . '</td></tr>';
-    echo '<tr><td><strong>License Key</strong></td><td>' . esc_html(substr($licenseKey, 0, 8) . '…') . ' (' . strlen($licenseKey) . ' chars)</td></tr>';
-    echo '<tr><td><strong>Enabled</strong></td><td>' . ($enabled === 1 ? '✅ Yes' : '❌ No') . '</td></tr>';
-    echo '<tr><td><strong>Domain</strong></td><td>' . esc_html($domain) . '</td></tr>';
-    echo '<tr><td><strong>Except Paths</strong></td><td><code>' . esc_html(implode('</code>, <code>', $except)) . '</code></td></tr>';
+    echo '<tr><td><strong>API URL</strong></td><td>'.esc_html($apiUrl).'</td></tr>';
+    echo '<tr><td><strong>License Key</strong></td><td>'.esc_html(substr($licenseKey, 0, 8).'…').' ('.strlen($licenseKey).' chars)</td></tr>';
+    echo '<tr><td><strong>Enabled</strong></td><td>'.($enabled === 1 ? '✅ Yes' : '❌ No').'</td></tr>';
+    echo '<tr><td><strong>Domain</strong></td><td>'.esc_html($domain).'</td></tr>';
+    echo '<tr><td><strong>Except Paths</strong></td><td><code>'.esc_html(implode('</code>, <code>', $except)).'</code></td></tr>';
 
     // 2. Transport
     $hasWpRemote = function_exists('wp_remote_post');
     $hasCurl = function_exists('curl_init');
     $hasFileGetContents = (bool) ini_get('allow_url_fopen');
-    echo '<tr><td><strong>wp_remote_post</strong></td><td>' . ($hasWpRemote ? '✅' : '❌') . '</td></tr>';
-    echo '<tr><td><strong>cURL</strong></td><td>' . ($hasCurl ? '✅' : '❌') . '</td></tr>';
-    echo '<tr><td><strong>allow_url_fopen</strong></td><td>' . ($hasFileGetContents ? '✅' : '❌') . '</td></tr>';
-    echo '<tr><td><strong>openssl</strong></td><td>' . (function_exists('openssl_decrypt') ? '✅' : '❌') . '</td></tr>';
+    echo '<tr><td><strong>wp_remote_post</strong></td><td>'.($hasWpRemote ? '✅' : '❌').'</td></tr>';
+    echo '<tr><td><strong>cURL</strong></td><td>'.($hasCurl ? '✅' : '❌').'</td></tr>';
+    echo '<tr><td><strong>allow_url_fopen</strong></td><td>'.($hasFileGetContents ? '✅' : '❌').'</td></tr>';
+    echo '<tr><td><strong>openssl</strong></td><td>'.(function_exists('openssl_decrypt') ? '✅' : '❌').'</td></tr>';
 
     // 3. Agent file check
-    $agentPath = __DIR__ . '/includes/agent.php';
-    echo '<tr><td><strong>agent.php exists</strong></td><td>' . (file_exists($agentPath) ? '✅' : '❌ MISSING') . '</td></tr>';
+    $agentPath = __DIR__.'/includes/agent.php';
+    echo '<tr><td><strong>agent.php exists</strong></td><td>'.(file_exists($agentPath) ? '✅' : '❌ MISSING').'</td></tr>';
     if (file_exists($agentPath)) {
         $agentSrc = file_get_contents($agentPath);
         $hasPlaceholder = is_string($agentSrc) && str_contains($agentSrc, '{{API_URL}}');
-        echo '<tr><td><strong>agent.php placeholders</strong></td><td>' . ($hasPlaceholder ? '⚠️ {{API_URL}} NOT replaced — download ZIP from dashboard' : '✅ Replaced') . '</td></tr>';
+        echo '<tr><td><strong>agent.php placeholders</strong></td><td>'.($hasPlaceholder ? '⚠️ {{API_URL}} NOT replaced — download ZIP from dashboard' : '✅ Replaced').'</td></tr>';
     }
 
     // 4. API connectivity test
@@ -158,52 +190,60 @@ function up_render_diagnostics_page(): void
     echo '<h2 style="margin-top:20px">API Connectivity Test</h2>';
     echo '<table class="widefat" style="max-width:720px"><tbody>';
 
-    $verifyUrl = rtrim($apiUrl, '/') . '/agent/verify';
-    echo '<tr><td><strong>Verify URL</strong></td><td>' . esc_html($verifyUrl) . '</td></tr>';
+    $verifyUrl = rtrim($apiUrl, '/').'/agent/verify';
+    echo '<tr><td><strong>Verify URL</strong></td><td>'.esc_html($verifyUrl).'</td></tr>';
 
     $testPayload = json_encode([
-        'license_key'   => $licenseKey,
-        'domain'        => $domain,
+        'license_key' => $licenseKey,
+        'domain' => $domain,
         'agent_version' => UP_WP_PLUGIN_VERSION,
-        'agent_kind'    => 'wordpress',
+        'agent_kind' => 'wordpress',
     ]);
+
+    $testSigning = up_signing_headers($testPayload, $licenseKey);
 
     $res = wp_remote_post($verifyUrl, [
         'timeout' => 10,
         'sslverify' => true,
-        'headers' => [
+        'headers' => array_merge([
             'Content-Type' => 'application/json',
-            'Accept'       => 'application/json',
-        ],
+            'Accept' => 'application/json',
+        ], $testSigning),
         'body' => $testPayload,
     ]);
 
     if (is_wp_error($res)) {
-        echo '<tr><td><strong>Result</strong></td><td style="color:red">❌ WP_Error: ' . esc_html($res->get_error_message()) . '</td></tr>';
+        echo '<tr><td><strong>Result</strong></td><td style="color:red">❌ WP_Error: '.esc_html($res->get_error_message()).'</td></tr>';
 
         // Retry without SSL verification
+        // A fresh nonce: the first attempt may have reached the server and
+        // burned the old one, and a replayed nonce fails for a reason that
+        // looks nothing like the SSL problem this retry is diagnosing.
         $res2 = wp_remote_post($verifyUrl, [
             'timeout' => 10,
             'sslverify' => false,
-            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+            'headers' => array_merge(
+                ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+                up_signing_headers($testPayload, $licenseKey)
+            ),
             'body' => $testPayload,
         ]);
         if (is_wp_error($res2)) {
-            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:red">❌ ' . esc_html($res2->get_error_message()) . '</td></tr>';
+            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:red">❌ '.esc_html($res2->get_error_message()).'</td></tr>';
         } else {
             $code2 = wp_remote_retrieve_response_code($res2);
-            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:orange">⚠️ HTTP ' . intval($code2) . ' — SSL certificate issue on this server</td></tr>';
+            echo '<tr><td><strong>Retry (no SSL verify)</strong></td><td style="color:orange">⚠️ HTTP '.intval($code2).' — SSL certificate issue on this server</td></tr>';
         }
     } else {
         $code = wp_remote_retrieve_response_code($res);
         $body = wp_remote_retrieve_body($res);
-        echo '<tr><td><strong>HTTP Status</strong></td><td>' . ($code >= 200 && $code < 300 ? '✅ ' : '❌ ') . intval($code) . '</td></tr>';
+        echo '<tr><td><strong>HTTP Status</strong></td><td>'.($code >= 200 && $code < 300 ? '✅ ' : '❌ ').intval($code).'</td></tr>';
 
         $json = @json_decode((string) $body, true);
         if (is_array($json)) {
-            echo '<tr><td><strong>Response status</strong></td><td>' . esc_html($json['status'] ?? 'N/A') . '</td></tr>';
-            echo '<tr><td><strong>Encrypted payload</strong></td><td>' . (! empty($json['payload']) ? '✅ Present (' . strlen($json['payload']) . ' bytes)' : '❌ Missing') . '</td></tr>';
-            echo '<tr><td><strong>Server intel version</strong></td><td>' . esc_html($json['intel_version'] ?? 'N/A') . '</td></tr>';
+            echo '<tr><td><strong>Response status</strong></td><td>'.esc_html($json['status'] ?? 'N/A').'</td></tr>';
+            echo '<tr><td><strong>Encrypted payload</strong></td><td>'.(! empty($json['payload']) ? '✅ Present ('.strlen($json['payload']).' bytes)' : '❌ Missing').'</td></tr>';
+            echo '<tr><td><strong>Server intel version</strong></td><td>'.esc_html($json['intel_version'] ?? 'N/A').'</td></tr>';
 
             // Try decrypt
             if (! empty($json['payload']) && ! empty($json['encrypted'])) {
@@ -213,8 +253,8 @@ function up_render_diagnostics_page(): void
                     $hmac = substr($decoded, -32);
                     $cipher = substr($decoded, 16, -32);
                     $encKey = hash('sha256', $licenseKey, true);
-                    $macKey = hash('sha256', $licenseKey . ':hmac', true);
-                    $expectedHmac = hash_hmac('sha256', $iv . $cipher, $macKey, true);
+                    $macKey = hash('sha256', $licenseKey.':hmac', true);
+                    $expectedHmac = hash_hmac('sha256', $iv.$cipher, $macKey, true);
 
                     if (hash_equals($expectedHmac, $hmac)) {
                         $plain = @openssl_decrypt($cipher, 'aes-256-cbc', $encKey, OPENSSL_RAW_DATA, $iv);
@@ -222,13 +262,13 @@ function up_render_diagnostics_page(): void
                             $rules = @json_decode($plain, true);
                             if (is_array($rules)) {
                                 echo '<tr><td><strong>Decrypt</strong></td><td style="color:green">✅ Success</td></tr>';
-                                echo '<tr><td><strong>Rule keys</strong></td><td><code>' . esc_html(implode('</code>, <code>', array_keys($rules))) . '</code></td></tr>';
+                                echo '<tr><td><strong>Rule keys</strong></td><td><code>'.esc_html(implode('</code>, <code>', array_keys($rules))).'</code></td></tr>';
                                 $geoCount = is_array($rules['block_geo'] ?? null) ? count($rules['block_geo']) : 0;
                                 $uaCount = is_array($rules['scanner_uas'] ?? null) ? count($rules['scanner_uas']) : 0;
                                 $ispCount = is_array($rules['banned_isps'] ?? null) ? count($rules['banned_isps']) : 0;
-                                echo '<tr><td><strong>Blocked geos</strong></td><td>' . $geoCount . '</td></tr>';
-                                echo '<tr><td><strong>Scanner UAs</strong></td><td>' . $uaCount . '</td></tr>';
-                                echo '<tr><td><strong>Banned ISPs</strong></td><td>' . $ispCount . '</td></tr>';
+                                echo '<tr><td><strong>Blocked geos</strong></td><td>'.$geoCount.'</td></tr>';
+                                echo '<tr><td><strong>Scanner UAs</strong></td><td>'.$uaCount.'</td></tr>';
+                                echo '<tr><td><strong>Banned ISPs</strong></td><td>'.$ispCount.'</td></tr>';
                             } else {
                                 echo '<tr><td><strong>Decrypt</strong></td><td style="color:red">❌ Decrypted but not valid JSON</td></tr>';
                             }
@@ -243,29 +283,29 @@ function up_render_diagnostics_page(): void
                 }
             }
         } else {
-            echo '<tr><td><strong>Response body</strong></td><td style="color:red">❌ Not valid JSON: ' . esc_html(substr((string) $body, 0, 200)) . '</td></tr>';
+            echo '<tr><td><strong>Response body</strong></td><td style="color:red">❌ Not valid JSON: '.esc_html(substr((string) $body, 0, 200)).'</td></tr>';
         }
     }
 
     // 5. Cache status
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
-    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
+    $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($licenseKey.$domain).'.dat';
     echo '</tbody></table>';
     echo '<h2 style="margin-top:20px">Cache Status</h2>';
     echo '<table class="widefat" style="max-width:720px"><tbody>';
-    echo '<tr><td><strong>Cache dir</strong></td><td>' . esc_html($cacheDir) . '</td></tr>';
-    echo '<tr><td><strong>Cache file</strong></td><td>' . esc_html($cacheFile) . '</td></tr>';
-    echo '<tr><td><strong>Cache exists</strong></td><td>' . (file_exists($cacheFile) ? '✅ Yes (age: ' . (time() - filemtime($cacheFile)) . 's)' : '❌ No') . '</td></tr>';
+    echo '<tr><td><strong>Cache dir</strong></td><td>'.esc_html($cacheDir).'</td></tr>';
+    echo '<tr><td><strong>Cache file</strong></td><td>'.esc_html($cacheFile).'</td></tr>';
+    echo '<tr><td><strong>Cache exists</strong></td><td>'.(file_exists($cacheFile) ? '✅ Yes (age: '.(time() - filemtime($cacheFile)).'s)' : '❌ No').'</td></tr>';
     if (file_exists($cacheFile)) {
         $cached = @file_get_contents($cacheFile);
         $cacheData = is_string($cached) ? @json_decode($cached, true) : null;
         if (is_array($cacheData)) {
-            echo '<tr><td><strong>Cached rule keys</strong></td><td><code>' . esc_html(implode('</code>, <code>', array_keys($cacheData))) . '</code></td></tr>';
+            echo '<tr><td><strong>Cached rule keys</strong></td><td><code>'.esc_html(implode('</code>, <code>', array_keys($cacheData))).'</code></td></tr>';
         } else {
             echo '<tr><td><strong>Cache content</strong></td><td style="color:red">❌ Invalid</td></tr>';
         }
     }
-    echo '<tr><td><strong>Cache dir writable</strong></td><td>' . (is_dir($cacheDir) && is_writable($cacheDir) ? '✅' : (is_writable(sys_get_temp_dir()) ? '⚠️ Dir not created yet' : '❌ Not writable')) . '</td></tr>';
+    echo '<tr><td><strong>Cache dir writable</strong></td><td>'.(is_dir($cacheDir) && is_writable($cacheDir) ? '✅' : (is_writable(sys_get_temp_dir()) ? '⚠️ Dir not created yet' : '❌ Not writable')).'</td></tr>';
     echo '</tbody></table>';
 
     echo '</div>';
@@ -278,7 +318,7 @@ function up_admin_menu_icon(): string
         $svg = file_get_contents($iconPath);
         if (is_string($svg) && $svg !== '') {
             // Data URL avoids any server MIME-type / SVG upload restrictions.
-            return 'data:image/svg+xml;base64,' . base64_encode($svg);
+            return 'data:image/svg+xml;base64,'.base64_encode($svg);
         }
     }
 
@@ -288,11 +328,12 @@ function up_admin_menu_icon(): string
 function up_plugin_action_links(array $links): array
 {
     $settingsUrl = admin_url('admin.php?page=relintio-agent');
-    array_unshift($links, '<a href="' . esc_url($settingsUrl) . '">' . esc_html__('Settings') . '</a>');
+    array_unshift($links, '<a href="'.esc_url($settingsUrl).'">'.esc_html__('Settings').'</a>');
+
     return $links;
 }
 
-add_filter('plugin_action_links_' . plugin_basename(__FILE__), 'up_plugin_action_links');
+add_filter('plugin_action_links_'.plugin_basename(__FILE__), 'up_plugin_action_links');
 
 function up_register_settings(): void
 {
@@ -318,8 +359,6 @@ function up_platform_web_url(string $apiUrl): string
     return strtolower((string) $parts['scheme']).'://'.$host.$port;
 }
 
-
-
 function up_render_settings_page(): void
 {
     if (! current_user_can('manage_options')) {
@@ -339,12 +378,12 @@ function up_render_settings_page(): void
 
     $statusLabel = $enabled === 1 ? 'Active' : 'Disabled';
     $statusColor = $enabled === 1 ? '#00a32a' : '#d63638';
-    $keyMasked = $licenseKey !== '' ? substr($licenseKey, 0, 8) . '••••••••' : '—';
+    $keyMasked = $licenseKey !== '' ? substr($licenseKey, 0, 8).'••••••••' : '—';
 
     // Read cached rules for security overview
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
-    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
+    $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($licenseKey.$domain).'.dat';
     $cacheExists = file_exists($cacheFile);
     $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) : 0;
     $cachedRules = null;
@@ -359,11 +398,11 @@ function up_render_settings_page(): void
     $ispCount = is_array($cachedRules['banned_isps'] ?? null) ? count($cachedRules['banned_isps']) : 0;
     $uaCount = is_array($cachedRules['scanner_uas'] ?? null) ? count($cachedRules['scanner_uas']) : 0;
     $sensitivity = $cachedRules['sensitivity'] ?? '—';
-    $challengeOn = !empty($cachedRules['challenge_enabled']);
-    $vpnShield = !empty($cachedRules['block_vpn']);
-    $seoSafety = !empty($cachedRules['seo_safety_enabled']);
+    $challengeOn = ! empty($cachedRules['challenge_enabled']);
+    $vpnShield = ! empty($cachedRules['block_vpn']);
+    $seoSafety = ! empty($cachedRules['seo_safety_enabled']);
     $geoMode = $cachedRules['geo_mode'] ?? 'blacklist';
-    $obsidianOn = !empty($cachedRules['obsidian_active']);
+    $obsidianOn = ! empty($cachedRules['obsidian_active']);
 
     $except = up_normalize_lines_to_patterns($exceptPaths);
     $only = up_normalize_lines_to_patterns($onlyPaths);
@@ -465,9 +504,9 @@ function up_render_settings_page(): void
         <div class="up-header">
             <?php
             $iconPath = plugin_dir_path(__FILE__).'assets/relintio-wp.svg';
-            if (is_readable($iconPath)): ?>
+    if (is_readable($iconPath)) { ?>
                 <img src="<?php echo esc_url(plugins_url('assets/relintio-wp.svg', __FILE__)); ?>" alt="Relintio">
-            <?php endif; ?>
+            <?php } ?>
             <h1>Relintio <span class="up-ver">v<?php echo esc_html(UP_WP_PLUGIN_VERSION); ?></span></h1>
         </div>
 
@@ -484,15 +523,15 @@ function up_render_settings_page(): void
         <!-- OVERVIEW PANEL -->
         <div class="up-panel active" id="up-panel-status">
             <?php
-            // Sync status banner
-            if (!$cacheExists) {
-                echo '<div class="up-sync-banner up-sync-empty">⚠ No cached rules — the agent has not synced with the cloud yet. Enable protection and load a page to trigger the first sync.</div>';
-            } elseif ($cacheAge > 7200) {
-                echo '<div class="up-sync-banner up-sync-stale">⏳ Rules last synced ' . esc_html(human_time_diff(time() - $cacheAge)) . ' ago — this is older than expected. Consider purging the cache.</div>';
-            } else {
-                echo '<div class="up-sync-banner up-sync-ok">✓ Cloud rules synced ' . esc_html(human_time_diff(time() - $cacheAge)) . ' ago — protection is up to date.</div>';
-            }
-            ?>
+    // Sync status banner
+    if (! $cacheExists) {
+        echo '<div class="up-sync-banner up-sync-empty">⚠ No cached rules — the agent has not synced with the cloud yet. Enable protection and load a page to trigger the first sync.</div>';
+    } elseif ($cacheAge > 7200) {
+        echo '<div class="up-sync-banner up-sync-stale">⏳ Rules last synced '.esc_html(human_time_diff(time() - $cacheAge)).' ago — this is older than expected. Consider purging the cache.</div>';
+    } else {
+        echo '<div class="up-sync-banner up-sync-ok">✓ Cloud rules synced '.esc_html(human_time_diff(time() - $cacheAge)).' ago — protection is up to date.</div>';
+    }
+    ?>
 
             <div class="up-card">
                 <h3><span class="up-card-icon">📊</span> System Status</h3>
@@ -542,8 +581,8 @@ function up_render_settings_page(): void
                 <h3><span class="up-card-icon">🔗</span> Quick Actions</h3>
                 <div class="up-links">
                     <a href="<?php echo esc_url($dashboardUrl); ?>" target="_blank">🖥 Platform Console</a>
-                    <a href="<?php echo esc_url($dashboardUrl . '/dashboard'); ?>" target="_blank">📈 Analytics</a>
-                    <a href="<?php echo esc_url($dashboardUrl . '/settings?license_id='); ?>" target="_blank">⚙ Cloud Rules</a>
+                    <a href="<?php echo esc_url($dashboardUrl.'/dashboard'); ?>" target="_blank">📈 Analytics</a>
+                    <a href="<?php echo esc_url($dashboardUrl.'/settings?license_id='); ?>" target="_blank">⚙ Cloud Rules</a>
                     <a href="<?php echo esc_url($docsUrl); ?>" target="_blank">📖 WordPress Docs</a>
                     <a href="<?php echo esc_url($supportUrl); ?>" target="_blank">💬 Support</a>
                 </div>
@@ -556,20 +595,20 @@ function up_render_settings_page(): void
                     <tr><td>wp_remote_post</td><td><?php echo function_exists('wp_remote_post') ? '✅ Available' : '❌ Missing'; ?></td></tr>
                     <tr><td>cURL Extension</td><td><?php echo function_exists('curl_init') ? '✅ Available' : '❌ Missing'; ?></td></tr>
                     <tr><td>OpenSSL</td><td><?php echo function_exists('openssl_decrypt') ? '✅ Available' : '❌ Missing'; ?></td></tr>
-                    <tr><td>agent.php</td><td><?php echo file_exists(__DIR__ . '/includes/agent.php') ? '✅ Present' : '❌ MISSING'; ?></td></tr>
+                    <tr><td>agent.php</td><td><?php echo file_exists(__DIR__.'/includes/agent.php') ? '✅ Present' : '❌ MISSING'; ?></td></tr>
                     <tr><td>Excluded Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $except ?: ['(none)'])); ?></code></td></tr>
-                    <?php if (!empty($only)): ?>
+                    <?php if (! empty($only)) { ?>
                     <tr><td>Only Paths</td><td><code style="font-size:11px;"><?php echo esc_html(implode(', ', $only)); ?></code></td></tr>
-                    <?php endif; ?>
+                    <?php } ?>
                 </table>
             </div>
         </div>
 
         <!-- SECURITY PANEL -->
         <div class="up-panel" id="up-panel-security">
-            <?php if (!$cachedRules): ?>
+            <?php if (! $cachedRules) { ?>
                 <div class="up-sync-banner up-sync-empty">⚠ No cached rules available. Enable protection and visit your site once to pull rules from the cloud.</div>
-            <?php else: ?>
+            <?php } else { ?>
                 <div class="up-card">
                     <h3><span class="up-card-icon">🛡</span> Active Protection Rules</h3>
                     <p class="description" style="margin-bottom:14px;">These rules are currently enforced by the agent, synced from your Relintio cloud configuration.</p>
@@ -580,7 +619,7 @@ function up_render_settings_page(): void
                             <div>
                                 <div class="up-sec-label">Geo-Firewall (<?php echo esc_html($geoMode); ?>)</div>
                                 <div class="up-sec-val <?php echo $geoCount > 0 ? 'up-sec-active' : 'up-sec-na'; ?>">
-                                    <?php echo $geoCount > 0 ? $geoCount . ' countries' : 'Not configured'; ?>
+                                    <?php echo $geoCount > 0 ? $geoCount.' countries' : 'Not configured'; ?>
                                 </div>
                             </div>
                         </div>
@@ -651,42 +690,42 @@ function up_render_settings_page(): void
                         </div>
                     </div>
 
-                    <?php if ($geoCount > 0 && is_array($cachedRules['block_geo'])): ?>
+                    <?php if ($geoCount > 0 && is_array($cachedRules['block_geo'])) { ?>
                     <div style="margin-top:12px;">
                         <div class="up-stat-label">Geo-Blocked Countries</div>
                         <div class="up-chips">
-                            <?php foreach ($cachedRules['block_geo'] as $cc): ?>
+                            <?php foreach ($cachedRules['block_geo'] as $cc) { ?>
                                 <span class="up-chip up-chip-warn"><?php echo esc_html(strtoupper($cc)); ?></span>
-                            <?php endforeach; ?>
+                            <?php } ?>
                         </div>
                     </div>
-                    <?php endif; ?>
+                    <?php } ?>
 
-                    <?php if ($ispCount > 0 && is_array($cachedRules['banned_isps'])): ?>
+                    <?php if ($ispCount > 0 && is_array($cachedRules['banned_isps'])) { ?>
                     <div style="margin-top:12px;">
                         <div class="up-stat-label">Banned ISPs</div>
                         <div class="up-chips">
-                            <?php foreach (array_slice($cachedRules['banned_isps'], 0, 20) as $isp): ?>
+                            <?php foreach (array_slice($cachedRules['banned_isps'], 0, 20) as $isp) { ?>
                                 <span class="up-chip up-chip-warn"><?php echo esc_html($isp); ?></span>
-                            <?php endforeach; ?>
-                            <?php if ($ispCount > 20): ?>
-                                <span class="up-chip">+<?php echo ($ispCount - 20); ?> more</span>
-                            <?php endif; ?>
+                            <?php } ?>
+                            <?php if ($ispCount > 20) { ?>
+                                <span class="up-chip">+<?php echo $ispCount - 20; ?> more</span>
+                            <?php } ?>
                         </div>
                     </div>
-                    <?php endif; ?>
+                    <?php } ?>
                 </div>
 
                 <div class="up-card">
                     <h3><span class="up-card-icon">🔑</span> All Cached Rule Keys</h3>
                     <div class="up-chips">
-                        <?php foreach (array_keys($cachedRules) as $key): ?>
+                        <?php foreach (array_keys($cachedRules) as $key) { ?>
                             <span class="up-chip up-chip-info"><?php echo esc_html($key); ?></span>
-                        <?php endforeach; ?>
+                        <?php } ?>
                     </div>
-                    <p class="description" style="margin-top:10px;">These keys are present in the locally cached rules file. Manage them from the <a href="<?php echo esc_url($dashboardUrl . '/settings'); ?>" target="_blank">Relintio Console</a>.</p>
+                    <p class="description" style="margin-top:10px;">These keys are present in the locally cached rules file. Manage them from the <a href="<?php echo esc_url($dashboardUrl.'/settings'); ?>" target="_blank">Relintio Console</a>.</p>
                 </div>
-            <?php endif; ?>
+            <?php } ?>
         </div>
 
         <!-- CACHE PANEL -->
@@ -710,14 +749,14 @@ function up_render_settings_page(): void
                     <div class="up-stat">
                         <div class="up-stat-label">Writable</div>
                         <div class="up-stat-value"><?php
-                            if (is_dir($cacheDir) && is_writable($cacheDir)) {
-                                echo '<span style="color:#00a32a">✓ Yes</span>';
-                            } elseif (is_writable(sys_get_temp_dir())) {
-                                echo '<span style="color:#c49b17">⚠ Dir pending</span>';
-                            } else {
-                                echo '<span style="color:#d63638">✗ No</span>';
-                            }
-                        ?></div>
+                    if (is_dir($cacheDir) && is_writable($cacheDir)) {
+                        echo '<span style="color:#00a32a">✓ Yes</span>';
+                    } elseif (is_writable(sys_get_temp_dir())) {
+                        echo '<span style="color:#c49b17">⚠ Dir pending</span>';
+                    } else {
+                        echo '<span style="color:#d63638">✗ No</span>';
+                    }
+    ?></div>
                     </div>
                 </div>
                 <div style="display:flex; align-items:center; gap:10px;">
@@ -960,21 +999,29 @@ function up_boot_protection(): void
 
     // WordPress-native non-blocking heartbeat (5-minute throttle via transient).
     // Uses wp_remote_post with 'blocking' => false — fire-and-forget, never delays page rendering.
-    $hbTransientKey = 'up_hb_' . md5($licenseKey . ($domain ?? 'unknown'));
-    if (false === get_transient($hbTransientKey)) {
+    $hbTransientKey = 'up_hb_'.md5($licenseKey.($domain ?? 'unknown'));
+    if (get_transient($hbTransientKey) === false) {
         set_transient($hbTransientKey, 1, 300); // 5-minute throttle
-        wp_remote_post(rtrim(UP_PLATFORM_API_URL, '/') . '/agent/heartbeat', [
-            'blocking'  => false,
-            'timeout'   => 0.01,
+        // Encoded once, then signed and sent as the same string. Letting
+        // wp_remote_post re-encode an array here would sign bytes that never
+        // went on the wire.
+        $hbBody = wp_json_encode([
+            'license_key' => $licenseKey,
+            'domain' => $domain ?? 'unknown',
+            'agent_version' => UP_WP_PLUGIN_VERSION,
+            'agent_kind' => 'wordpress',
+            'timestamp' => time(),
+        ]);
+
+        wp_remote_post(rtrim(UP_PLATFORM_API_URL, '/').'/agent/heartbeat', [
+            'blocking' => false,
+            'timeout' => 0.01,
             'sslverify' => true,
-            'headers'   => ['Content-Type' => 'application/json'],
-            'body'      => wp_json_encode([
-                'license_key'   => $licenseKey,
-                'domain'        => $domain ?? 'unknown',
-                'agent_version' => UP_WP_PLUGIN_VERSION,
-                'agent_kind'    => 'wordpress',
-                'timestamp'     => time(),
-            ]),
+            'headers' => array_merge(
+                ['Content-Type' => 'application/json'],
+                up_signing_headers($hbBody, $licenseKey)
+            ),
+            'body' => $hbBody,
         ]);
     }
 
@@ -1005,11 +1052,11 @@ function up_flush_agent_cache(): array
 {
     $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
+    $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
     $deleted = [];
 
     // Main rules cache
-    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($licenseKey.$domain).'.dat';
     if (is_file($cacheFile)) {
         @unlink($cacheFile);
         $deleted[] = 'rules';
@@ -1017,16 +1064,16 @@ function up_flush_agent_cache(): array
 
     // rDNS cache files
     if (is_dir($cacheDir)) {
-        foreach (glob($cacheDir . DIRECTORY_SEPARATOR . 'rdns_*.json') as $f) {
+        foreach (glob($cacheDir.DIRECTORY_SEPARATOR.'rdns_*.json') as $f) {
             @unlink($f);
             $deleted[] = basename($f);
         }
     }
 
     // Rate limiter state
-    $rlDir = $cacheDir . DIRECTORY_SEPARATOR . 'rl';
+    $rlDir = $cacheDir.DIRECTORY_SEPARATOR.'rl';
     if (is_dir($rlDir)) {
-        foreach (glob($rlDir . DIRECTORY_SEPARATOR . '*.json') as $f) {
+        foreach (glob($rlDir.DIRECTORY_SEPARATOR.'*.json') as $f) {
             @unlink($f);
         }
         $deleted[] = 'rate_limiter';
@@ -1048,12 +1095,17 @@ add_action('wp_ajax_up_purge_cache', function () {
     $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
     $remoteOk = false;
     if ($licenseKey !== '') {
-        $purgeUrl = rtrim(UP_PLATFORM_API_URL, '/') . '/agent/purge-cache';
+        $purgeUrl = rtrim(UP_PLATFORM_API_URL, '/').'/agent/purge-cache';
+        $purgeBody = wp_json_encode(['license_key' => $licenseKey]);
+
         $res = wp_remote_post($purgeUrl, [
             'timeout' => 10,
             'sslverify' => true,
-            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
-            'body' => wp_json_encode(['license_key' => $licenseKey]),
+            'headers' => array_merge(
+                ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+                up_signing_headers($purgeBody, $licenseKey)
+            ),
+            'body' => $purgeBody,
         ]);
         if (! is_wp_error($res)) {
             $code = (int) wp_remote_retrieve_response_code($res);
@@ -1063,7 +1115,7 @@ add_action('wp_ajax_up_purge_cache', function () {
 
     $parts = [];
     if (! empty($deleted)) {
-        $parts[] = 'Local: ' . implode(', ', $deleted);
+        $parts[] = 'Local: '.implode(', ', $deleted);
     } else {
         $parts[] = 'Local cache was already empty';
     }
@@ -1085,15 +1137,20 @@ function up_wp_update_check(string $licenseKey, string $domain): ?array
         return null;
     }
 
-    $res = wp_remote_post(UP_UPDATE_API_BASE . '/wp/plugin/update-check', [
+    $updateBody = wp_json_encode([
+        'license_key' => $licenseKey,
+        'domain' => $domain,
+        'current_version' => UP_WP_PLUGIN_VERSION,
+    ]);
+
+    $res = wp_remote_post(UP_UPDATE_API_BASE.'/wp/plugin/update-check', [
         'timeout' => 10,
         'sslverify' => true,
-        'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
-        'body' => wp_json_encode([
-            'license_key' => $licenseKey,
-            'domain' => $domain,
-            'current_version' => UP_WP_PLUGIN_VERSION,
-        ]),
+        'headers' => array_merge(
+            ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+            up_signing_headers($updateBody, $licenseKey)
+        ),
+        'body' => $updateBody,
     ]);
 
     if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
@@ -1142,7 +1199,7 @@ function up_check_for_plugin_update($transient)
     unset($transient->response[$pluginFile], $transient->no_update[$pluginFile]);
 
     $item = (object) [
-        'id' => 'relintio.com/plugins/' . UP_WP_SLUG,
+        'id' => 'relintio.com/plugins/'.UP_WP_SLUG,
         'slug' => UP_WP_SLUG,
         'plugin' => $pluginFile,
         'new_version' => (string) ($data['new_version'] ?? UP_WP_PLUGIN_VERSION),
@@ -1181,11 +1238,16 @@ function up_plugins_api_info($result, $action, $args)
 
     $domain = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown');
 
-    $res = wp_remote_post(UP_UPDATE_API_BASE . '/wp/plugin/info', [
+    $infoBody = wp_json_encode(['license_key' => $licenseKey, 'domain' => $domain]);
+
+    $res = wp_remote_post(UP_UPDATE_API_BASE.'/wp/plugin/info', [
         'timeout' => 10,
         'sslverify' => true,
-        'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
-        'body' => wp_json_encode(['license_key' => $licenseKey, 'domain' => $domain]),
+        'headers' => array_merge(
+            ['Content-Type' => 'application/json', 'Accept' => 'application/json'],
+            up_signing_headers($infoBody, $licenseKey)
+        ),
+        'body' => $infoBody,
     ]);
 
     if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
@@ -1234,7 +1296,7 @@ function up_pre_download_package($reply, $package, $upgrader)
     }
 
     if (! function_exists('download_url')) {
-        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH.'wp-admin/includes/file.php';
     }
 
     $tmpFile = download_url($freshPackage);
@@ -1293,44 +1355,44 @@ function up_admin_bar_menu(WP_Admin_Bar $bar): void
     $statusText = $enabled ? 'Active' : 'Off';
 
     $bar->add_node([
-        'id'    => 'relintio',
-        'title' => $statusIcon . ' Relintio <span style="font-size:10px;opacity:0.6;margin-left:4px;">' . $statusText . '</span>',
-        'href'  => admin_url('admin.php?page=relintio-agent'),
-        'meta'  => ['class' => 'relintio-bar'],
+        'id' => 'relintio',
+        'title' => $statusIcon.' Relintio <span style="font-size:10px;opacity:0.6;margin-left:4px;">'.$statusText.'</span>',
+        'href' => admin_url('admin.php?page=relintio-agent'),
+        'meta' => ['class' => 'relintio-bar'],
     ]);
 
     $bar->add_node([
-        'id'     => 'relintio-purge',
+        'id' => 'relintio-purge',
         'parent' => 'relintio',
-        'title'  => '🗑 Purge Cache',
-        'href'   => '#',
-        'meta'   => [
-            'onclick' => 'fetch(ajaxurl+"?action=up_purge_cache&_wpnonce=' . wp_create_nonce('up_purge_cache') . '",{method:"POST"}).then(function(r){return r.json()}).then(function(d){alert(d.success?"✓ "+d.data:"✗ "+d.data)});return false;',
+        'title' => '🗑 Purge Cache',
+        'href' => '#',
+        'meta' => [
+            'onclick' => 'fetch(ajaxurl+"?action=up_purge_cache&_wpnonce='.wp_create_nonce('up_purge_cache').'",{method:"POST"}).then(function(r){return r.json()}).then(function(d){alert(d.success?"✓ "+d.data:"✗ "+d.data)});return false;',
         ],
     ]);
 
     $bar->add_node([
-        'id'     => 'relintio-settings',
+        'id' => 'relintio-settings',
         'parent' => 'relintio',
-        'title'  => '⚙ Settings',
-        'href'   => admin_url('admin.php?page=relintio-agent'),
+        'title' => '⚙ Settings',
+        'href' => admin_url('admin.php?page=relintio-agent'),
     ]);
 
     $bar->add_node([
-        'id'     => 'relintio-diag',
+        'id' => 'relintio-diag',
         'parent' => 'relintio',
-        'title'  => '🔍 Diagnostics',
-        'href'   => admin_url('admin.php?page=relintio-agent-diagnostics'),
+        'title' => '🔍 Diagnostics',
+        'href' => admin_url('admin.php?page=relintio-agent-diagnostics'),
     ]);
 
     $apiUrl = UP_PLATFORM_API_URL;
     $dashUrl = up_platform_web_url($apiUrl);
     $bar->add_node([
-        'id'     => 'relintio-console',
+        'id' => 'relintio-console',
         'parent' => 'relintio',
-        'title'  => '🖥 Platform Console',
-        'href'   => $dashUrl,
-        'meta'   => ['target' => '_blank'],
+        'title' => '🖥 Platform Console',
+        'href' => $dashUrl,
+        'meta' => ['target' => '_blank'],
     ]);
 }
 
@@ -1355,10 +1417,10 @@ function up_render_dashboard_widget(): void
 
     $licenseKey = trim((string) get_option(UP_OPT_LICENSE_KEY, ''));
     $domain = wp_parse_url(home_url(), PHP_URL_HOST) ?: 'unknown';
-    $cacheDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'relintio';
-    $cacheFile = $cacheDir . DIRECTORY_SEPARATOR . md5($licenseKey . $domain) . '.dat';
+    $cacheDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relintio';
+    $cacheFile = $cacheDir.DIRECTORY_SEPARATOR.md5($licenseKey.$domain).'.dat';
     $cacheExists = file_exists($cacheFile);
-    $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)) . 's' : '—';
+    $cacheAge = $cacheExists ? (time() - filemtime($cacheFile)).'s' : '—';
 
     $apiUrl = UP_PLATFORM_API_URL;
     $dashUrl = up_platform_web_url($apiUrl);
@@ -1395,8 +1457,8 @@ function up_render_dashboard_widget(): void
         <div class="up-dw-links">
             <a href="<?php echo esc_url(admin_url('admin.php?page=relintio-agent')); ?>">⚙ Settings</a>
             <a href="<?php echo esc_url($dashUrl); ?>" target="_blank">🖥 Console</a>
-            <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/docs/wordpress'); ?>" target="_blank">📖 Docs</a>
-            <a href="<?php echo esc_url(rtrim($dashUrl, '/') . '/pricing'); ?>" target="_blank">💰 Pricing</a>
+            <a href="<?php echo esc_url(rtrim($dashUrl, '/').'/docs/wordpress'); ?>" target="_blank">📖 Docs</a>
+            <a href="<?php echo esc_url(rtrim($dashUrl, '/').'/pricing'); ?>" target="_blank">💰 Pricing</a>
         </div>
         <div class="up-dw-footer">
             <a href="https://relintio.com" target="_blank" rel="noopener">Powered by Relintio — Cloud Security for WordPress</a>

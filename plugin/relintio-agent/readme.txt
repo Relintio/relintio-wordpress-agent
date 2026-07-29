@@ -15,13 +15,16 @@ The Relintio WordPress plugin integrates a full in-process WAF into any WordPres
 
 == Risk-Scoring Engine ==
 
-Every request is evaluated by an additive 0-100 risk-scoring engine. Signals are scored independently and summed:
+Every request is evaluated by an additive risk-scoring engine, clamped to 0-100. Signals are scored independently and summed. The name in brackets is the reason code the event log records:
 
-* Empty/missing User-Agent: +40
-* Headless User-Agent hint (Puppeteer, Playwright): +25
-* Missing Accept-* headers: +15
-* POST request without Referer: +20
-* Rate burst (>24/sec): +35
+* Token-bucket rate limit exceeded — 8 requests/second refilled into a 24-request burst, scaled per route (`rate_burst`): +35
+* Empty User-Agent (`ua_empty`): +50
+* User-Agent shorter than 10 characters (`ua_too_short`): +25
+* No Accept-Language header (`no_accept_language`): +20
+* No Accept header, or a bare wildcard one (`generic_accept`): +15
+* Connection: close, an HTTP/1.0 client signal (`conn_close`): +10
+* POST with no Referer (`post_no_referer`): +15
+* A configured scanner keyword appears in the User-Agent (`scanner_keyword`): +15
 
 == Installation ==
 

@@ -6,7 +6,7 @@
  * Thin-client agent that connects to the Relintio API, retrieves
  * your encrypted protection ruleset, and enforces it at the edge.
  *
- * @version  2.0.0
+ * @version  2.8.1
  *
  * @link     https://relintio.com/docs
  *
@@ -24,6 +24,19 @@ if (! class_exists('RelintioAgent')) {
         private const MAX_UA_LENGTH = 1024;
 
         private const LOG_BATCH_SIZE = 20;
+
+        /**
+         * Fraction of clean traffic reported to the platform.
+         *
+         * Must match UsageMeterService::ALLOW_SAMPLE_RATE, and the compiled
+         * engine's AgentPayloadService::LOG_ALLOW_SAMPLE_RATE. All three feed
+         * one meter: the platform multiplies a reported ALLOW back up by this
+         * rate to estimate real traffic, and that correction is only valid if
+         * every agent samples at the same rate. This plugin used to report all
+         * of it, which made the same plan worth a hundred times more here than
+         * on the compiled engine.
+         */
+        private const ALLOW_SAMPLE_RATE = 0.01;
 
         // --- Additive scoring thresholds (ported from OG engine) ---
         private const THRESHOLDS = [
@@ -145,7 +158,7 @@ if (! class_exists('RelintioAgent')) {
             // Fire heartbeat (throttled to every 5 minutes via file cache).
             self::sendHeartbeat($host);
 
-            self::enforce($rules, $path);
+            self::enforce($rules, $path, $isCurlSafe);
         }
 
         /**
@@ -172,7 +185,16 @@ if (! class_exists('RelintioAgent')) {
                 if ($cached !== false && $storedMac !== false) {
                     // Verify cache integrity — prevents cache poisoning on shared hosting
                     $expectedMac = hash_hmac('sha256', $cached, $key);
-                    if (hash_equals($expectedMac, $storedMac)) {
+                    if (! hash_equals($expectedMac, $storedMac)) {
+                        // Tampered with, and only then. This unlink used to run
+                        // on the way past a cache that had verified and merely
+                        // gone stale, which threw the last good policy away
+                        // before the refresh that might replace it — so a sync
+                        // that then failed left the next process with nothing
+                        // to enforce.
+                        @unlink($cacheFile);
+                        @unlink($cacheMac);
+                    } else {
                         $data = @json_decode($cached, true);
                         if (is_array($data)) {
                             if (isset($data['_status'])) {
@@ -182,11 +204,14 @@ if (! class_exists('RelintioAgent')) {
                             if ((time() - filemtime($cacheFile)) < self::syncTtl($key, $host)) {
                                 return $staleRules;
                             }
+                        } else {
+                            // Verified bytes that are not a ruleset: unreadable
+                            // rather than hostile, but there is nothing here to
+                            // fall back on, so clear it and re-fetch.
+                            @unlink($cacheFile);
+                            @unlink($cacheMac);
                         }
                     }
-                    // HMAC mismatch — cache was tampered with, delete and re-fetch
-                    @unlink($cacheFile);
-                    @unlink($cacheMac);
                 }
             }
 
@@ -212,9 +237,20 @@ if (! class_exists('RelintioAgent')) {
                 return $staleRules ?? [];
             }
 
-            // Handle non-success statuses (expired, outdated, quota_exceeded)
+            // The two licence states that stand the agent down, and the full
+            // list of them. `quota_exceeded` used to be here: an account 20%
+            // over its allowance had its ruleset replaced with a marker and
+            // stopped being protected, which turned a billing event into a
+            // security one. The platform no longer emits it, and if some old
+            // deployment still answers with it, it now falls through to the
+            // clause below and the last good policy is kept.
+            //
+            // Nothing may be added to this list without the same question being
+            // asked of it: an unrecognised status is a control plane this agent
+            // does not understand, and the answer to that is never to stop
+            // protecting the site.
             $status = $response['status'] ?? '';
-            if ($status === 'expired' || $status === 'outdated' || $status === 'quota_exceeded') {
+            if ($status === 'expired' || $status === 'outdated') {
                 if (! is_dir($cacheDir)) {
                     @mkdir($cacheDir, 0700, true);
                 }
@@ -227,6 +263,9 @@ if (! class_exists('RelintioAgent')) {
                 return [];
             }
 
+            // Anything else — an unknown status, an empty body, a success with
+            // no payload — leaves the cache alone and keeps enforcing whatever
+            // was last known good.
             if (empty($response['payload']) || empty($response['encrypted'])) {
                 return $staleRules ?? [];
             }
@@ -319,7 +358,7 @@ if (! class_exists('RelintioAgent')) {
         /**
          * Enforce the decoded ruleset against the current request.
          */
-        private static function enforce(array $rules, string $path): void
+        private static function enforce(array $rules, string $path, bool $isCurlSafe): void
         {
             $ip = self::clientIp();
             $rawUa = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
@@ -360,18 +399,23 @@ if (! class_exists('RelintioAgent')) {
             register_shutdown_function([self::class, 'flushLogs']);
 
             // --- Honeypot trap ---
-            if ($path === '/.well-known/aura-trap') {
+            // Both paths, for one release. `aura-trap` is a leftover from the
+            // product's previous name and the compiled engine never used it, so
+            // a site that migrated between the two planted one and watched the
+            // other and the trap quietly stopped working. Crawlers already in
+            // flight against the old path are still worth catching, so it stays
+            // matched even though nothing plants it any more.
+            if ($path === '/.well-known/relintio-trap' || $path === '/.well-known/aura-trap') {
                 self::logEvent('BLOCK', 'Honeypot Trap', 'honeypot', $ctx);
                 self::block('Automated behavior detected.', 'Honeypot Trap', $rules);
             }
 
             // --- Passport check (challenge flow) ---
-            $passportValue = hash('sha256', 'verified'.self::$licenseKey);
-            if (
-                (isset($_COOKIE['relintio_passport']) && $_COOKIE['relintio_passport'] === $passportValue)
-                || (isset($_COOKIE['up_passport']) && $_COOKIE['up_passport'] === $passportValue)
-            ) {
-                // Passed challenge — allow through
+            // --- Passport check (challenge flow) ---
+            // Signed, self-expiring, and bound to the client that earned it.
+            $presented = $_COOKIE['relintio_passport'] ?? null;
+
+            if (is_string($presented) && $presented !== '' && self::verifySignedPassport($presented) !== null) {
                 self::logEvent('ALLOW', 'Passport', null, $ctx);
 
                 return;
@@ -381,28 +425,30 @@ if (! class_exists('RelintioAgent')) {
             $getParams = [];
             parse_str($_SERVER['QUERY_STRING'] ?? '', $getParams);
             if (isset($getParams['up_token'])) {
-                $decoded = base64_decode((string) $getParams['up_token'], true);
-                if ($decoded && str_contains($decoded, '::')) {
-                    [$ts, $sig] = explode('::', $decoded, 2);
-                    $now = time();
-                    if (ctype_digit($ts) && abs($now - (int) $ts) <= 120) {
-                        $calcSig = hash_hmac('sha256', $ts.'|'.self::$licenseKey, self::$licenseKey);
-                        if (hash_equals($calcSig, $sig)) {
-                            $secure = (! empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-                                || ($_SERVER['SERVER_PORT'] ?? null) == 443;
-                            setcookie('relintio_passport', $passportValue, [
-                                'expires' => time() + 86400 * 7, 'path' => '/',
-                                'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax',
-                            ]);
-                            self::logEvent('ALLOW', 'Token Exchange', null, $ctx);
-                            // Redirect to clean URL without token
-                            header('Location: '.strtok($uri, '?'));
-                            exit;
-                        }
-                    }
+                $payload = self::verifySignedPassport((string) $getParams['up_token']);
+
+                if ($payload === null) {
+                    // The only way to hold a valid token is to have just passed
+                    // the challenge, so an invalid one is a block.
+                    self::block('Invalid verification token.', 'Token Exchange Failed', $rules);
                 }
-                // Invalid or expired token — block
-                self::block('Invalid verification token.', 'Token Exchange Failed', $rules);
+
+                $ttl = self::clampPassportTtl($payload['ttl'] ?? null);
+                $secure = (! empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                    || ($_SERVER['SERVER_PORT'] ?? null) == 443;
+
+                setcookie('relintio_passport', self::mintPassport($ttl), [
+                    'expires' => time() + $ttl, 'path' => '/',
+                    'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax',
+                ]);
+                self::logEvent('ALLOW', 'Token Exchange', null, $ctx);
+                // Rebuilt from $_SERVER rather than $uri: that variable is a local in
+                // protect() and is not in scope here, so this header went out empty.
+                // The reload still worked — the cookie set above short-circuits it —
+                // but at the cost of a wasted round trip with ?up_token= still on the
+                // URL, which is exactly the thing this redirect exists to strip.
+                header('Location: '.strtok((string) ($_SERVER['REQUEST_URI'] ?? '/'), '?'));
+                exit;
             }
 
             // --- Whitelist IPs ---
@@ -644,6 +690,12 @@ if (! class_exists('RelintioAgent')) {
                 }
             }
 
+            // Sampled — see logEvent(), which gates every ALLOW rather than
+            // this one call site. Logging clean traffic in full here is what
+            // made the same plan worth fifty to a hundred times more on one
+            // runtime than another: the quota counts reported events, and this
+            // plugin reported all of them while the engine reported one in a
+            // hundred.
             self::logEvent('ALLOW', 'Clean Traffic', null, $ctx);
         }
 
@@ -657,7 +709,7 @@ if (! class_exists('RelintioAgent')) {
 
             // Invisible honeypot link — bots that follow it are auto-blocked
             if (! empty($rules['obsidian_active'])) {
-                $parts[] = '<a href="/.well-known/aura-trap" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">&nbsp;</a>';
+                $parts[] = '<a href="/.well-known/relintio-trap" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">&nbsp;</a>';
             }
 
             // Client-side JS guards
@@ -1012,6 +1064,23 @@ if (! class_exists('RelintioAgent')) {
                 );
                 if ($resp) {
                     $json = @json_decode($resp, true);
+
+                    // The licence has the challenge turned off, or the plan
+                    // does not include it. That is a policy answer, not a
+                    // failure, and it carries what to do instead. Without this
+                    // branch the agent falls through to the block below, which
+                    // is right for the `block` fallback and exactly wrong for a
+                    // customer who switched the challenge off to stop bouncing
+                    // real visitors.
+                    if (is_array($json) && ($json['status'] ?? null) === 'challenge_disabled') {
+                        if (($json['fallback'] ?? 'block') === 'allow') {
+                            return;
+                        }
+
+                        self::block('Suspicious activity detected.', 'Challenge Disabled');
+                        exit;
+                    }
+
                     if (is_array($json) && ($json['status'] ?? null) === 'success' && ! empty($json['token'])) {
                         $token = $json['token'];
                         $challengeUrl = is_string($json['challenge_url'] ?? null) ? $json['challenge_url'] : null;
@@ -1044,11 +1113,33 @@ if (! class_exists('RelintioAgent')) {
         }
 
         /**
+         * Decide whether this ALLOW is one of the ones that gets reported.
+         *
+         * One gate for every allowed request, rather than one per call site:
+         * the whitelist, SEO-safety, passport and log-only-WAF paths are all
+         * requests this agent allowed, and the meter multiplies each reported
+         * ALLOW back up by ALLOW_SAMPLE_RATE regardless of which branch emitted
+         * it. Sampling one of them and not the others reintroduces the same
+         * defect at a smaller scale.
+         */
+        private static function sampleAllow(): bool
+        {
+            return mt_rand() / mt_getrandmax() <= self::ALLOW_SAMPLE_RATE;
+        }
+
+        /**
          * Log an event for telemetry.
+         *
+         * ALLOW is sampled. BLOCK, CHALLENGE, DECOY and SLOW are reported in
+         * full: they are the security record, and the platform counts them at
+         * face value.
          */
         private static function logEvent(string $action, string $reason, ?string $ruleId, array $ctx): void
         {
             if (self::$logBuffer === null) {
+                return;
+            }
+            if ($action === 'ALLOW' && ! self::sampleAllow()) {
                 return;
             }
             self::$logBuffer[] = [
@@ -1110,6 +1201,8 @@ if (! class_exists('RelintioAgent')) {
                     'timestamp' => time(),
                 ], JSON_UNESCAPED_SLASHES);
 
+                $signing = self::signingHeaders($json);
+
                 if (function_exists('curl_init')) {
                     $ch = curl_init($url);
                     if ($ch !== false) {
@@ -1117,7 +1210,7 @@ if (! class_exists('RelintioAgent')) {
                             CURLOPT_POST => true,
                             CURLOPT_POSTFIELDS => $json,
                             CURLOPT_RETURNTRANSFER => true,
-                            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                            CURLOPT_HTTPHEADER => array_merge(['Content-Type: application/json'], $signing),
                             CURLOPT_TIMEOUT_MS => 50,
                             CURLOPT_NOSIGNAL => 1,
                             CURLOPT_SSL_VERIFYPEER => true,
@@ -1131,7 +1224,7 @@ if (! class_exists('RelintioAgent')) {
                     @file_get_contents($url, false, stream_context_create([
                         'http' => [
                             'method' => 'POST',
-                            'header' => "Content-Type: application/json\r\n",
+                            'header' => "Content-Type: application/json\r\n".implode("\r\n", $signing)."\r\n",
                             'content' => $json,
                             'timeout' => 1,
                             'ignore_errors' => true,
@@ -1224,15 +1317,22 @@ if (! class_exists('RelintioAgent')) {
                 return null;
             }
 
+            // Signed over $json, the exact string transmitted below by all
+            // three transports. Every one of them is handed the same variable
+            // rather than re-encoding the payload, because the server hashes
+            // what it received: a signature over a differently-encoded copy
+            // fails with nothing in any log to explain it.
+            $signing = self::signingHeaders($json);
+
             // 1. WordPress HTTP API (handles SSL, proxy, and server quirks)
             if (function_exists('wp_remote_post')) {
                 $res = wp_remote_post($url, [
                     'timeout' => $timeout,
                     'sslverify' => true,
-                    'headers' => [
+                    'headers' => array_merge([
                         'Content-Type' => 'application/json',
                         'Accept' => 'application/json',
-                    ],
+                    ], self::headerPairs($signing)),
                     'body' => $json,
                 ]);
                 if (is_wp_error($res)) {
@@ -1257,7 +1357,7 @@ if (! class_exists('RelintioAgent')) {
                     CURLOPT_POST => true,
                     CURLOPT_POSTFIELDS => $json,
                     CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json'],
+                    CURLOPT_HTTPHEADER => array_merge(['Content-Type: application/json', 'Accept: application/json'], $signing),
                     CURLOPT_TIMEOUT => $timeout,
                     CURLOPT_CONNECTTIMEOUT => $timeout,
                     CURLOPT_SSL_VERIFYPEER => true,
@@ -1277,7 +1377,7 @@ if (! class_exists('RelintioAgent')) {
             $result = @file_get_contents($url, false, stream_context_create([
                 'http' => [
                     'method' => 'POST',
-                    'header' => "Content-Type: application/json\r\nAccept: application/json\r\n",
+                    'header' => "Content-Type: application/json\r\nAccept: application/json\r\n".implode("\r\n", $signing)."\r\n",
                     'content' => $json,
                     'timeout' => $timeout,
                     'ignore_errors' => true,
@@ -1507,6 +1607,144 @@ HTML;
             @file_put_contents($cacheFile, json_encode($result), LOCK_EX);
 
             return $result;
+        }
+
+        /**
+         * Relintio agent protocol v2 — see contracts/agent-protocol-v2.md.
+         *
+         * Offline by design: the licence key is the only secret involved, so a
+         * passport verifies with no call back to the control plane.
+         *
+         * @return array<string,mixed>|null
+         */
+        private static function verifySignedPassport(string $value): ?array
+        {
+            if (strncmp($value, 'v2.', 3) !== 0) {
+                return null;
+            }
+
+            $parts = explode('.', $value);
+            if (count($parts) !== 3) {
+                return null;
+            }
+
+            $raw = base64_decode(strtr($parts[1], '-_', '+/'), true);
+            $sig = base64_decode(strtr($parts[2], '-_', '+/'), true);
+            if ($raw === false || $sig === false || $raw === '' || $sig === '') {
+                return null;
+            }
+
+            if (! hash_equals(hash_hmac('sha256', $raw, self::$licenseKey, true), $sig)) {
+                return null;
+            }
+
+            $payload = json_decode($raw, true);
+            if (! is_array($payload)) {
+                return null;
+            }
+
+            // 60s of slack for clock skew against the challenge server.
+            if ((int) ($payload['exp'] ?? 0) + 60 < time()) {
+                return null;
+            }
+
+            if (! hash_equals((string) ($payload['b'] ?? ''), self::passportBinding())) {
+                return null;
+            }
+
+            return $payload;
+        }
+
+        /**
+         * Signature for one ingest call.
+         *
+         * $json must be the exact bytes that will be transmitted. Re-encoding
+         * the payload after signing produces a signature the server cannot
+         * reproduce — key order and escaping both matter.
+         */
+        /**
+         * Split "Name: value" header lines into the map wp_remote_post takes.
+         *
+         * signingHeaders() emits the line form because two of the three
+         * transports here want exactly that, and the WordPress HTTP API is the
+         * odd one out. Converting at the one call site that needs it keeps a
+         * single canonical representation of the headers.
+         *
+         * @param  array<int,string>  $lines
+         * @return array<string,string>
+         */
+        private static function headerPairs(array $lines): array
+        {
+            $pairs = [];
+            foreach ($lines as $line) {
+                $split = explode(': ', $line, 2);
+                if (count($split) === 2) {
+                    $pairs[$split[0]] = $split[1];
+                }
+            }
+
+            return $pairs;
+        }
+
+        private static function signRequest(string $json, int $timestamp, string $nonce): string
+        {
+            $base = 'v1:'.$timestamp.':'.$nonce.':'.hash('sha256', $json);
+
+            return hash_hmac('sha256', $base, self::$licenseKey);
+        }
+
+        /**
+         * Ready-made signing headers, in the "Name: value" form cURL and the
+         * stream context both take. Nonce is fresh per request.
+         *
+         * @return array<int,string>
+         */
+        private static function signingHeaders(string $json): array
+        {
+            $timestamp = time();
+            $nonce = rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+
+            return [
+                'X-Relintio-Timestamp: '.$timestamp,
+                'X-Relintio-Nonce: '.$nonce,
+                'X-Relintio-Signature: v1='.self::signRequest($json, $timestamp, $nonce),
+            ];
+        }
+
+        private static function mintPassport(int $ttl): string
+        {
+            $raw = json_encode([
+                'v' => 2,
+                'exp' => time() + $ttl,
+                'b' => self::passportBinding(),
+            ], JSON_UNESCAPED_SLASHES);
+
+            $encode = static fn (string $v): string => rtrim(strtr(base64_encode($v), '+/', '-_'), '=');
+
+            return 'v2.'.$encode($raw).'.'.$encode(hash_hmac('sha256', $raw, self::$licenseKey, true));
+        }
+
+        /** Keep a signed-but-implausible ttl inside sane bounds. */
+        private static function clampPassportTtl(mixed $ttl): int
+        {
+            $value = (int) ($ttl ?? 0);
+            $value = $value > 0 ? $value : 86400;
+
+            return max(300, min($value, 604800));
+        }
+
+        /**
+         * Must match ChallengePassportService::binding() on the server. Raw
+         * headers only — a normalised user agent would diverge and every
+         * visitor would be locked out.
+         */
+        private static function passportBinding(): string
+        {
+            return substr(hash('sha256', implode('|', [
+                self::$licenseKey,
+                (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''),
+                (string) ($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? ''),
+            ])), 0, 16);
         }
     }
 }
